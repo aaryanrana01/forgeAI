@@ -14,7 +14,8 @@ brief + docs ──► intake interview ──► groundability guard ──► 
              agent_definition.json   classify → targeted patch → re-run → keep only if dev improves
 ```
 
-Every stage runs on a **small local open model** (default `qwen2.5:7b-instruct` through Ollama). Small
+Every stage runs on a **small local open model** through Ollama. The committed demo runs use
+`qwen2.5:3b-instruct` on an 8 GB MacBook (the default setting, `qwen2.5:7b-instruct`, needs more memory). Small
 models make mistakes, so the factory does not trust its own output. Each step a model does is checked by
 code:
 
@@ -26,6 +27,29 @@ code:
 | judges answers | every number in an answer must exist in the evidence (code); the judge's grounding vote is turned off if it fails a calibration probe |
 | writes prompt fixes | fixes that paste test questions or expected facts into the prompt are rejected |
 | claims an improvement | a change is kept only if the **dev** score really rises; a **holdout** split the optimizer never sees catches overfitting |
+
+---
+
+## Results of the committed runs
+
+Both runs used `qwen2.5:3b-instruct` (factory, agent and judge) on an 8 GB MacBook Pro M2.
+
+| | HR policy assistant | Ship-spares assistant |
+|---|---|---|
+| Shipped agent | v0: **71%** of 21 cases (95% CI 50–86%) | v0: **65%** of 23 cases (95% CI 45–81%) |
+| Dev / untouched holdout | 73% / 67% | 61% / 80% |
+| Gaps flagged by the guard | salary bands, payroll calendar | live shipment status |
+| Tools attached | none | csv_lookup, calculator, current_date (no weather) |
+| Grounded answers | 100% | 100% |
+| Optimizer | 1 iteration, reverted (dev did not improve) | 1 iteration, reverted (dev did not improve) |
+
+- Full reports: [`runs/hr_policy/REPORT.md`](runs/hr_policy/REPORT.md), [`runs/ship_spares/REPORT.md`](runs/ship_spares/REPORT.md).
+- The HR run is from the final code. The ship-spares run is from an earlier code version (run 3, commit `0b38ba5`), kept
+  because it shows the tool selection best; a few explanation strings in it come from that older version.
+- Factory vs manual baseline (HR): 71% vs 67%, within noise. Regression (HR documents v2): 52% on the old eval set,
+  with 3 stale tests and 2 real breaks.
+- Known weak spots, all visible in the reports: the 3B model often leaves out facts it was given; slang/typo questions
+  beat keyword search; one generated refusal test (`oos-16`) is wrongly labelled; judge and agent share a model family.
 
 ---
 
@@ -81,11 +105,11 @@ Web UI (factory + chat runner + run browser): `python -m forgeai ui` (runs `stre
 | # | Requirement | Where | How |
 |---|---|---|---|
 | 1 | **Intake interviewer** | `forgeai/stages/intake.py`, `prompts/intake_*.md` | Reads the brief and a document inventory (headings, key terms, CSV columns). Asks **at most 5** questions; the cap is enforced in code, not left to the model. Each question has a *why* and a *default assumption*. Answers come from the terminal (`--interactive`), the requester's notes (`--notes`) or the defaults. Every default that is used is written into the requirements as an **assumption**. Output: `requirements.json/.md` with scope, audience, tone, must-answer and must-refuse topics. |
-| 2 | **Groundability guard** | `stages/groundability.py` | For each must-answer topic it retrieves evidence and asks the model *supported / partial / unsupported*. Then **code checks the verdict**: no valid citation → unsupported; cited text barely mentions the topic → partial. Unsupported topics are moved to the refusal list, so the agent says "not covered, contact X" instead of guessing. If less than 50% of the brief can be answered from the documents, the factory **stops before generating an agent** (`--force` to override). |
+| 2 | **Groundability guard** | `stages/groundability.py` | For each must-answer topic it retrieves evidence and asks the model *supported / partial / unsupported*. Then **code checks the verdict**: no valid citation → partial if the topic's words appear in the evidence, otherwise unsupported; cited text barely mentions the topic → partial; "unsupported" while the topic's words clearly appear → partial. Unsupported topics are moved to the refusal list, so the agent says "not covered, contact X" instead of guessing. If less than 50% of the brief can be answered from the documents, the factory **stops before generating an agent** (`--force` to override). |
 | 3 | **Agent generator** | `stages/generator.py`, `schemas.py::AgentDefinition` | Produces one declarative JSON definition: system prompt (stored as editable sections so it can be patched), retrieval settings worked out from document statistics (with the reasoning written down), tools, refusal message and **output contract** (JSON: `answer`, `citations`, `refused`, `refusal_reason`). Tools: the model proposes and quotes the requirement that needs the tool; code vetoes the tool if the quote is invented or the precondition fails. The full audit is in `03_agent/tool_selection.json`. |
 | 4 | **Eval generator** | `stages/evalgen.py`, `prompts/evalgen_*.md` | Builds ≥20 cases **from the documents**: answerable (source document + key facts + verbatim evidence), cross-document (a verified fact from each document), out-of-scope (must-refuse topics, groundability gaps, near-domain, off-domain), edge cases (messy paraphrases, prompt-injection attempts), and for CSV data, lookup/total/date cases whose answers are **calculated by code**. Rejected candidates and the reason for each are saved in `dropped_cases.json`. The generation prompts are committed in `forgeai/prompts/`, and their hashes are stored with each eval set. |
 | 5 | **Judge** | `stages/judge.py` | Code checks run first: contract validity, refusal flag, per-fact matching, **every number in the answer must appear in the evidence**, retrieval hit. The LLM judge is used only where text matching cannot decide (paraphrased facts, claim support). Bias defences are listed in [section 4](#4-judge-defences). |
-| 6 | **Critic–optimizer loop** | `stages/critic.py`, `stages/optimizer.py`, `pipeline.py` | Each failure is put into exactly one category (retrieval miss / prompt defect / hallucination / wrong refusal) by fixed rules, with a reason attached. The most common category gets a **targeted patch**: retrieval → test parameter variants and pick the one with the best measured hit-rate; hallucination → add a grounding rule; wrong refusal → refusal topic, relevance floor or "answer when the context covers it" rule; prompt defect → 1–2 model-written rule edits behind an anti-leak guard. **Max 3 iterations.** Every patch is logged with target, before/after, rationale, the cases it addresses, the scores before and after, and the cases fixed or broken by it. |
+| 6 | **Critic–optimizer loop** | `stages/critic.py`, `stages/optimizer.py`, `pipeline.py` | Each failure is put into exactly one category (retrieval miss / prompt defect / hallucination / wrong refusal) by fixed rules, with a reason attached. The one or two most common categories each get a **targeted patch** (at most 2 patches per iteration): retrieval → test parameter variants and pick the one with the best measured hit-rate; hallucination → add a grounding rule; wrong refusal → refusal topic, relevance floor or "answer when the context covers it" rule; prompt defect → 1–2 model-written rule edits behind an anti-leak guard. **Max 3 iterations.** Every patch is logged with target, before/after, rationale, the cases it addresses, the scores before and after, and the cases fixed or broken by it. |
 | 7 | **Honest reporting** | `stages/report.py` → `REPORT.md` | Pass rate **with a 95% confidence interval**, dev vs untouched holdout (with an overfitting warning), per-iteration scorecard, the tournament spread with a "within noise" note, **every remaining failure with its category and reason**, judge calibration results, and the limitations of the eval set. A 100% score triggers a warning. |
 | 8 | **Runnable product** | `runtime/agent.py`, `runtime/chat.py`, `ui/app.py` | A general-purpose runtime that loads *any* definition: retrieval → (optional) tool-planning loop → contract-constrained answer → contract validation with one repair retry. CLI chat (`python -m forgeai chat …`) and a Streamlit chat tab. |
 | 9 | **Two full demonstrations** | `demos/`, `runs/` | **HR policy assistant**: 3 policy PDFs, no tools needed, gap = salary bands / payroll calendar. **Ship-spares procurement assistant**: catalogue CSV + procurement policy + 2 supplier agreements, needs `csv_lookup` + `calculator` + `current_date` (never `weather`), gap = live shipment tracking. `scripts/run_all_demos.sh` produces and saves every artifact. |
@@ -97,7 +121,7 @@ Web UI (factory + chat runner + run browser): `python -m forgeai ui` (runs `stre
 | **Prompt tournament** | 3 system-prompt styles (concise / procedural / persona) scored on a stratified dev subset. The winner is chosen by absolute pass rate (not a pairwise LLM preference); the report says when the spread is within noise. |
 | **Budget enforcement** | Token, time and call budget per run (`--max-tokens`, `--max-minutes`, `.env`). The loop stops when an iteration "stops paying for itself" (dev gain per 100k tokens below a threshold, with the next fix targeting the same category), or when the remaining budget can't pay for another iteration. Running out of budget ends with a partial report, not a crash. |
 | **Human checkpoint** | `--checkpoint`: the requester reads `requirements.md` and approves, edits the JSON and reloads it, or stops the run. |
-| **Factory vs human baseline** | `baseline/hr_human_agent.json` (hand-written) vs the factory agent on the same eval set → `COMPARISON.md`, listing where each one wins. |
+| **Factory vs human baseline** | `baseline/hr_human_agent.json` (configured manually, drafted with AI assistance, not generated by the factory) vs the factory agent on the same eval set → `COMPARISON.md`, listing where each one wins. |
 | **Regression mode** | `forgeai regress`: the leave policy changes (v5.0: 21→24 days and more) → rebuild the agent → re-run the **old** eval set → `REGRESSION_REPORT.md`. **Stale tests** (evidence changed) are reported separately from **real regressions**. |
 | **UI and hosting** | Streamlit UI (build with live log, answer intake questions in a form, chat, browse and download runs). It can be hosted on Streamlit Community Cloud / HF Spaces with `FORGE_BACKEND=openai` pointing at a hosted open model (set the key as a secret). |
 
@@ -153,7 +177,7 @@ forgeai/
   testing/fake_llm.py    scripted stand-in model for tests (never used for committed demo runs)
 ui/app.py                Streamlit UI
 demos/                   briefs, requester notes, documents, synthesis prompts
-baseline/                hand-written HR agent for the factory-vs-human comparison
+baseline/                manually configured HR agent (AI-assisted, not factory-generated) for the comparison
 runs/                    committed run artifacts (see runs/README.md)
 tests/                   unit tests for the code checks + end-to-end pipeline tests
 ```
@@ -163,7 +187,7 @@ tests/                   unit tests for the code checks + end-to-end pipeline te
 ## 6. Design decisions and known limitations
 
 - **Code checks over LLM opinions wherever possible.** The model is used to *propose*; code is used to
-  *verify*. It costs more code, but it is the only way to trust a pipeline built on a 7B model.
+  *verify*. It costs more code, but it is the only way to trust a pipeline built on a 3B model.
 - **BM25 by default.** It needs no extra model, is deterministic, and is strong on policy text full of
   specific terms. Hybrid retrieval with Ollama embeddings is available (`FORGE_EMBED_MODEL=nomic-embed-text`)
   and the optimizer only switches to it if it measurably improves retrieval hit-rate.
