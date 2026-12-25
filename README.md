@@ -96,7 +96,19 @@ python -m forgeai build --brief b.md --docs d/ --out runs/review --candidates 1 
 python -m forgeai chat runs/review/agent_definition.json
 ```
 
-Web UI (factory + chat runner + run browser): `python -m forgeai ui` (runs `streamlit run ui/app.py`).
+**Web app (React + FastAPI).** A stage-by-stage view of every run (click any of stages 0-9 to see what happened
+there), live builds that stream each stage as it runs, the exam with every answer and why it failed, the search
+benchmark, the generated agent, the report, and a chat whose answers show the passages they cite.
+
+```bash
+cd web && npm install && npm run build && cd ..   # once: builds the frontend into web/dist
+python -m forgeai serve                            # http://127.0.0.1:8000 (API + frontend)
+```
+
+For frontend development run `python -m forgeai serve` and, in a second terminal, `cd web && npm run dev`
+(http://localhost:5173, forwards `/api` to the server). The API lives in `forgeai/api/server.py` and adds no logic of
+its own: it calls the same pipeline, runtime and benchmark as the CLI. The older Streamlit UI is still available:
+`python -m forgeai ui`.
 
 ---
 
@@ -176,8 +188,9 @@ forgeai/
   runtime/               generic agent runtime + CLI chat runner
   prompts/               ALL factory prompts (including the eval-generation prompts)
   testing/fake_llm.py    scripted stand-in model for tests (never used for committed demo runs)
-ui/app.py                Streamlit UI
-demos/                   briefs, requester notes, documents, synthesis prompts
+web/                     React + Tailwind frontend (Vite); forgeai/api/server.py is its FastAPI backend
+ui/app.py                Streamlit UI (older)
+demos/                   briefs, requester notes, documents, synthesis prompts (+ maritime_safety: public USCG docs)
 baseline/                manually configured HR agent (AI-assisted, not factory-generated) for the comparison
 runs/                    committed run artifacts (see runs/README.md)
 tests/                   unit tests for the code checks + end-to-end pipeline tests
@@ -215,7 +228,7 @@ a judge from a different model family grades them, and a local model makes the e
 ```bash
 # answers + factory on Groq, judge from a different model family
 export FORGE_BACKEND=openai FORGE_BASE_URL=https://api.groq.com/openai/v1 FORGE_API_KEY=...
-export FORGE_MODEL=llama-3.3-70b-versatile FORGE_JUDGE_MODEL=openai/gpt-oss-120b
+export FORGE_MODEL=qwen/qwen3.8-27b FORGE_JUDGE_MODEL=openai/gpt-oss-120b   # use names your account serves
 
 # hybrid search: embeddings from a local Ollama model
 ollama pull bge-m3
@@ -236,6 +249,19 @@ finished run's frozen exam, with the report's retrieval-hit rule and no answerin
 ```bash
 python -m forgeai --embed-model bge-m3 --rerank-model BAAI/bge-reranker-base retrieval-eval --run runs/hr_policy
 # -> runs/hr_policy/retrieval_eval/RETRIEVAL_EVAL.md (hit rate per method, per question, fixed/broke vs BM25)
+```
+
+**A bigger benchmark: the maritime safety demo.** Three small policy files are too easy a search problem and too
+few questions to separate methods. `demos/maritime_safety/` uses 27 public-domain US Coast Guard documents (26
+marine safety alerts and the 49-page boating requirements guide; sources and licence in
+[`demos/maritime_safety/SOURCES.md`](demos/maritime_safety/SOURCES.md)). `make-exam` runs only stages 0-4, so it
+builds a large verified exam without running any agent:
+
+```bash
+bash scripts/download_maritime_docs.sh     # downloads the documents into demos/maritime_safety/docs/
+python -m forgeai make-exam --brief demos/maritime_safety/brief.md --docs demos/maritime_safety/docs \
+  --notes demos/maritime_safety/requester_notes.md --out runs/maritime_exam --questions 120
+python -m forgeai --embed-model bge-m3 --rerank-model BAAI/bge-reranker-base retrieval-eval --run runs/maritime_exam
 ``` Free tiers have
 rate limits: the client waits on short per-minute limits, and stops with a clear message on a daily limit.
 Every finished model call is cached, so running the same command again later resumes quickly.

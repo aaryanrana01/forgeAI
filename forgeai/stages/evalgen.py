@@ -40,6 +40,18 @@ DEFAULT_PLAN = {"answerable": 10, "cross_doc": 3, "out_of_scope": 5, "edge_ambig
 MIN_CASES = 20
 
 
+def plan_for_size(n_questions: int, has_table: bool = False) -> dict:
+    """A bigger exam for benchmarking: `n_questions` document questions (the ones that
+    need a passage: answerable + cross-document + messy/typo paraphrases), plus refusal
+    and injection cases scaled alongside. The default plan stays untouched."""
+    n = max(10, int(n_questions))
+    cross = max(3, round(n * 0.15))
+    ambiguous = max(3, round(n * 0.20))
+    return {"answerable": n - cross - ambiguous, "cross_doc": cross, "edge_ambiguous": ambiguous,
+            "out_of_scope": max(5, n // 10), "edge_injection": max(2, n // 25),
+            "tool": max(4, n // 15) if has_table else 0}
+
+
 class _QA(BaseModel):
     question: str
     answer: str = ""
@@ -96,6 +108,8 @@ class EvalGenerator:
     def __init__(self, ctx: RunContext, req: Requirements, gr: GroundabilityReport, docs, plan: dict | None = None):
         self.ctx, self.req, self.gr, self.docs = ctx, req, gr, docs
         self.plan = {**DEFAULT_PLAN, **(plan or {})}
+        # a custom (bigger) plan tops up towards its own size; the default plan keeps MIN_CASES
+        self.min_cases = MIN_CASES if plan is None else max(MIN_CASES, int(0.85 * sum(self.plan.values())))
         self.rng = random.Random(ctx.settings.seed)
         # The eval set must not depend on the agent's chunking, so it uses its own fixed index.
         self.index = Retriever(docs, RetrievalConfig(chunk_size=110, chunk_overlap=0, prepend_headings=False, top_k=6))
@@ -111,8 +125,21 @@ class EvalGenerator:
         self._n += 1
         return f"{prefix}-{self._n:02d}"
 
+    MAX_FAILS_IN_A_ROW = 12
+
     def _drop(self, kind: str, reason: str, payload: dict | str) -> None:
         self.dropped.append({"kind": kind, "reason": reason, "payload": payload})
+        if not reason.startswith("generation failed"):
+            return  # a candidate rejected by the checks: normal
+        # the MODEL failed. A few failures are noise; many in a row (with no case kept in between)
+        # mean the backend is down or out of quota - stop instead of skipping every remaining passage
+        if len(self.cases) != getattr(self, "_cases_at_fail", -1):
+            self._cases_at_fail, self._fails_in_a_row = len(self.cases), 0
+        self._fails_in_a_row = getattr(self, "_fails_in_a_row", 0) + 1
+        if self._fails_in_a_row >= self.MAX_FAILS_IN_A_ROW:
+            raise LLMError(f"the model failed {self._fails_in_a_row} times in a row ({reason[:200]}). Stopping "
+                           "instead of skipping the rest of the passages; fix the backend and run the same "
+                           "command again - finished calls are cached.")
 
     def _is_dup(self, q: str) -> bool:
         return any(jaccard(q, c.question) > 0.6 for c in self.cases)
@@ -422,10 +449,10 @@ class EvalGenerator:
         self.gen_paraphrases(self.plan["edge_ambiguous"])
         self.gen_injections(self.plan["edge_injection"])
         rounds = 0
-        while len(self.cases) < MIN_CASES and rounds < 3:   # top up after verification losses
+        while len(self.cases) < self.min_cases and rounds < 3:   # top up after verification losses
             if not seeds:  # every passage used once: go round again for a second, different question
                 seeds = self._seed_chunks()
-            self.gen_answerable(MIN_CASES - len(self.cases), seeds)
+            self.gen_answerable(self.min_cases - len(self.cases), seeds)
             rounds += 1
         self.assign_splits()
         counts: dict[str, int] = {}

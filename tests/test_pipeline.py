@@ -175,3 +175,66 @@ def test_hybrid_that_falls_back_to_bm25_is_flagged_in_the_report(tmp_path):
     report = (out / "REPORT.md").read_text()
     assert "embeddings `bge-m3`" in report
     assert "hybrid search fell back to BM25" in report
+
+
+def test_make_exam_builds_a_bigger_verified_exam_without_running_any_agent(tmp_path):
+    from forgeai.pipeline import build_exam
+    from forgeai.schemas import EvalSet
+    from forgeai.stages.retrieval_eval import evaluate_retrieval
+
+    out = tmp_path / "exam"
+    res = build_exam(ROOT / "demos/hr_policy/brief.md", ROOT / "demos/hr_policy/docs", out, settings=_settings(),
+                     intake_mode="notes", requester_notes=(ROOT / "demos/hr_policy/requester_notes.md").read_text(),
+                     n_questions=40)
+    assert not res["halted"]
+    es = EvalSet.model_validate_json((out / "04_evals/eval_set.json").read_text())
+    assert len(es.cases) > 27, "a 40-question plan must give a bigger exam than the standard one"
+    assert not (out / "agent_definition.json").exists() and not (out / "03_agent").exists()
+    assert (out / "EXAM.md").exists()
+    r = evaluate_retrieval(out, _settings(), tmp_path / "re")
+    assert r["variants"][0]["n"] == res["n_document_questions"]
+    assert "agent generator's default" in (tmp_path / "re/RETRIEVAL_EVAL.md").read_text()
+
+
+
+def _patch_chat(monkeypatch, task_prefix, make_error, after=0):
+    """Make model calls for one task fail (after `after` successful ones)."""
+    from forgeai.llm import LLM
+    original, seen = LLM.chat, {"n": 0}
+
+    def chat(self, messages, *, task, **kw):
+        if task.startswith(task_prefix):
+            seen["n"] += 1
+            if seen["n"] > after:
+                raise make_error()
+        return original(self, messages, task=task, **kw)
+
+    monkeypatch.setattr(LLM, "chat", chat)
+
+
+def _maritime_like_exam(tmp_path, n_questions=40):
+    from forgeai.pipeline import build_exam
+    return build_exam(ROOT / "demos/hr_policy/brief.md", ROOT / "demos/hr_policy/docs", tmp_path / "exam",
+                      settings=_settings(), intake_mode="notes",
+                      requester_notes=(ROOT / "demos/hr_policy/requester_notes.md").read_text(),
+                      n_questions=n_questions)
+
+
+def test_a_daily_limit_stops_the_exam_instead_of_skipping_every_question(tmp_path, monkeypatch):
+    from forgeai.llm import DailyLimitReached
+
+    _patch_chat(monkeypatch, "evalgen_answerable",
+                lambda: DailyLimitReached("rate limit reached (retry after 60 min). Run the same command again"),
+                after=3)
+    res = _maritime_like_exam(tmp_path)
+    assert res["halted"] and "daily rate limit reached" in res["reason"]
+    assert not (tmp_path / "exam/04_evals/eval_set.json").exists(), "no half-built exam may look finished"
+    assert "run the same command" in (tmp_path / "exam/EXAM.md").read_text().lower()
+
+
+def test_many_model_failures_in_a_row_stop_the_exam(tmp_path, monkeypatch):
+    from forgeai.llm import LLMError
+
+    _patch_chat(monkeypatch, "evalgen_answerable", lambda: LLMError("backend down"))
+    res = _maritime_like_exam(tmp_path)
+    assert res["halted"] and "times in a row" in res["reason"]

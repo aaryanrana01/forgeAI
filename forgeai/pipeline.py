@@ -21,10 +21,10 @@ from typing import Callable
 from .config import Budget, Settings
 from .context import RunContext
 from .docs.loader import inventory, load_folder
-from .llm import LLM, BudgetExceeded, Meter
+from .llm import LLM, BudgetExceeded, DailyLimitReached, Meter
 from .runtime.agent import AgentRuntime, render_system_prompt
 from .schemas import AgentDefinition, CaseResult, EvalSet, Requirements
-from .stages.evalgen import run_evalgen
+from .stages.evalgen import plan_for_size, run_evalgen
 from .stages.generator import definition_diff, run_generator
 from .stages.groundability import report_markdown as gr_md
 from .stages.groundability import run_groundability
@@ -82,7 +82,8 @@ def run_factory(brief_path, docs_dir, out_dir, **kw) -> dict:
         out = Path(out_dir)
         out.mkdir(parents=True, exist_ok=True)
         done = sorted(str(p.relative_to(out)) for p in out.rglob("*.json"))
-        kind = "budget exhausted" if isinstance(e, BudgetExceeded) else "model backend error"
+        kind = ("daily rate limit reached" if isinstance(e, DailyLimitReached) else "budget exhausted"
+                if isinstance(e, BudgetExceeded) else "model backend error")
         (out / "REPORT.md").write_text(
             f"# ForgeAI run stopped early - {kind}\n\n{e}\n\nArtifacts produced before the stop:\n\n"
             + "\n".join(f"- {d}" for d in done) + "\n\nNo agent was shipped from this run.\n")
@@ -90,25 +91,10 @@ def run_factory(brief_path, docs_dir, out_dir, **kw) -> dict:
         return {"halted": True, "out_dir": str(out), "reason": f"{kind}: {e}"}
 
 
-def _run_factory(brief_path: str | Path, docs_dir: str | Path, out_dir: str | Path, *,
-                settings: Settings | None = None, budget: Budget | None = None,
-                intake_mode: str = "unattended", requester_notes: str = "",
-                ask: Callable[[str], str] | None = None, approve: Callable[[Path], bool] | None = None,
-                n_candidates: int = 3, tournament_cases: int = 12, max_iterations: int = 3,
-                eval_plan: dict | None = None, force: bool = False, today: dt.date | None = None,
-                log_fn: Callable[[str], None] | None = None, responder=None, preset_qa: list | None = None) -> dict:
-    settings = settings or Settings()
-    budget = budget or Budget()
-    out = Path(out_dir)
-    if out.exists():
-        for sub in ("01_intake", "02_requirements", "03_agent", "04_evals", "05_iterations", "knowledge"):
-            shutil.rmtree(out / sub, ignore_errors=True)
-    ctx = make_context(out, settings, budget, responder=responder, intake_mode=intake_mode,
-                       requester_notes=requester_notes, ask=ask, approve=approve, log_fn=log_fn,
-                       preset_qa=preset_qa)
-    meta: dict = {"started": dt.datetime.now().isoformat(timespec="seconds"), "settings": settings.describe(),
-                  "budget": vars(budget), "intake_mode": intake_mode, "brief": str(brief_path), "docs": str(docs_dir)}
-
+def _inputs_and_requirements(ctx, out: Path, meta: dict, brief_path, docs_dir, requester_notes: str,
+                              force: bool) -> dict:
+    """Stages 0-2 (inputs, intake, groundability), shared by the factory and the exam builder.
+    Returns the artifacts, or {"halted": True, ...} when the brief is not groundable."""
     # ---------------------------------------------------------------- inputs
     ctx.stage("0. Inputs")
     brief = Path(brief_path).read_text().strip()
@@ -137,6 +123,32 @@ def _run_factory(brief_path: str | Path, docs_dir: str | Path, out_dir: str | Pa
         ctx.save_json("run_meta.json", meta)
         ctx.log("  ✗ halted: brief is not groundable in these documents (use --force to override)", "bold red")
         return {"halted": True, "out_dir": str(out), "reason": gr.summary}
+    return {"brief": brief, "knowledge": knowledge, "docs": docs, "inv": inv, "qa": qa, "req": req, "gr": gr}
+
+
+def _run_factory(brief_path: str | Path, docs_dir: str | Path, out_dir: str | Path, *,
+                settings: Settings | None = None, budget: Budget | None = None,
+                intake_mode: str = "unattended", requester_notes: str = "",
+                ask: Callable[[str], str] | None = None, approve: Callable[[Path], bool] | None = None,
+                n_candidates: int = 3, tournament_cases: int = 12, max_iterations: int = 3,
+                eval_plan: dict | None = None, force: bool = False, today: dt.date | None = None,
+                log_fn: Callable[[str], None] | None = None, responder=None, preset_qa: list | None = None) -> dict:
+    settings = settings or Settings()
+    budget = budget or Budget()
+    out = Path(out_dir)
+    if out.exists():
+        for sub in ("01_intake", "02_requirements", "03_agent", "04_evals", "05_iterations", "knowledge"):
+            shutil.rmtree(out / sub, ignore_errors=True)
+    ctx = make_context(out, settings, budget, responder=responder, intake_mode=intake_mode,
+                       requester_notes=requester_notes, ask=ask, approve=approve, log_fn=log_fn,
+                       preset_qa=preset_qa)
+    meta: dict = {"started": dt.datetime.now().isoformat(timespec="seconds"), "settings": settings.describe(),
+                  "budget": vars(budget), "intake_mode": intake_mode, "brief": str(brief_path), "docs": str(docs_dir)}
+
+    pre = _inputs_and_requirements(ctx, out, meta, brief_path, docs_dir, requester_notes, force)
+    if "halted" in pre:
+        return pre
+    brief, knowledge, docs, inv, qa, req, gr = (pre[k] for k in ("brief", "knowledge", "docs", "inv", "qa", "req", "gr"))
 
     # ------------------------------------------------------ human checkpoint
     if approve is not None:
@@ -427,3 +439,63 @@ def regression(old_run: str | Path, new_docs: str | Path, out_dir: str | Path, *
     (out / "regression.json").write_text(json.dumps({"rows": rows, "stale": stale}, indent=2))
     return {"halted": False, "out_dir": str(out), "broke": len(broke), "stale": len(stale),
             "pass_rate": ev["card"].pass_rate}
+
+
+# ------------------------------------------------------------------ exam only
+def build_exam(brief_path, docs_dir, out_dir, **kw) -> dict:
+    """Stages 0-2 and the eval generator only: a frozen exam for `retrieval-eval`, with no
+    agent runs. Stops with an honest note (and resumes from the cache) on a dead backend."""
+    from .llm import LLMError
+
+    try:
+        return _build_exam(brief_path, docs_dir, out_dir, **kw)
+    except (BudgetExceeded, LLMError) as e:
+        out = Path(out_dir)
+        out.mkdir(parents=True, exist_ok=True)
+        kind = ("daily rate limit reached" if isinstance(e, DailyLimitReached) else "budget exhausted"
+                if isinstance(e, BudgetExceeded) else "model backend error")
+        (out / "EXAM.md").write_text(f"# Exam generation stopped early - {kind}\n\n{e}\n\nRun the same command "
+                                     "again: every finished model call is cached, so it resumes quickly.\n")
+        print(f"\n✗ exam generation stopped: {kind}: {e}")
+        return {"halted": True, "out_dir": str(out), "reason": f"{kind}: {e}"}
+
+
+def _build_exam(brief_path: str | Path, docs_dir: str | Path, out_dir: str | Path, *,
+                settings: Settings | None = None, budget: Budget | None = None,
+                intake_mode: str = "unattended", requester_notes: str = "",
+                ask: Callable[[str], str] | None = None, n_questions: int | None = None,
+                force: bool = False, log_fn: Callable[[str], None] | None = None, responder=None) -> dict:
+    settings = settings or Settings()
+    budget = budget or Budget()
+    out = Path(out_dir)
+    if out.exists():
+        for sub in ("00_inputs", "01_intake", "02_requirements", "04_evals", "knowledge"):
+            shutil.rmtree(out / sub, ignore_errors=True)
+    ctx = make_context(out, settings, budget, responder=responder, intake_mode=intake_mode,
+                       requester_notes=requester_notes, ask=ask, log_fn=log_fn)
+    meta: dict = {"started": dt.datetime.now().isoformat(timespec="seconds"), "settings": settings.describe(),
+                  "mode": "exam_only", "intake_mode": intake_mode, "brief": str(brief_path), "docs": str(docs_dir),
+                  "n_questions_requested": n_questions}
+    pre = _inputs_and_requirements(ctx, out, meta, brief_path, docs_dir, requester_notes, force)
+    if "halted" in pre:
+        return pre
+    docs, req, gr = pre["docs"], pre["req"], pre["gr"]
+    plan = plan_for_size(n_questions, any(d.kind == "csv" for d in docs)) if n_questions else None
+    if plan:
+        ctx.log(f"  exam plan for {n_questions} document questions: {plan}")
+    es = run_evalgen(ctx, req, gr, docs, plan)
+    doc_q = [c for c in es.cases if not c.should_refuse and c.category != "tool"]
+    summary = (f"# Exam - {req.agent_name}\n\n{len(es.cases)} cases from {len(docs)} documents, every key fact "
+               f"verified against its source passage by code. {len(doc_q)} of them need a document passage "
+               f"(answerable, cross-document, messy/typo) and are what `retrieval-eval` scores.\n\n"
+               f"- by category: {es.meta['by_category']}\n- by split: {es.meta['by_split']}\n"
+               f"- rejected by checks: {es.meta['n_dropped']} (see 04_evals/dropped_cases.json)\n"
+               f"- generator model: {es.meta['generator_model']}\n\n"
+               f"Next: `python -m forgeai --embed-model bge-m3 --rerank-model BAAI/bge-reranker-base "
+               f"retrieval-eval --run {out}`\n")
+    ctx.save_text("EXAM.md", summary)
+    meta.update({"finished": dt.datetime.now().isoformat(timespec="seconds"), "n_cases": len(es.cases),
+                 "n_document_questions": len(doc_q), "usage": ctx.meter.snapshot(), "stages": ctx.events})
+    ctx.save_json("run_meta.json", meta)
+    ctx.log(f"\n  ✓ exam ready: {len(es.cases)} cases ({len(doc_q)} document questions) - {out / 'EXAM.md'}")
+    return {"halted": False, "out_dir": str(out), "n_cases": len(es.cases), "n_document_questions": len(doc_q)}

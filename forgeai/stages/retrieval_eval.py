@@ -3,7 +3,8 @@ more often than BM25, on the same exam?
 
 No answering model is involved, so it is fast, free and repeatable. It reuses a
 finished run's frozen exam (04_evals/eval_set.json), its knowledge folder and
-its shipped agent's chunking settings, then scores each search variant with the
+its shipped agent's chunking settings (or, for an exam built with `make-exam`,
+the chunking the agent generator would choose), then scores each search variant with the
 same retrieval-hit rule the report uses:
 
     hit = every expected source document is retrieved
@@ -27,6 +28,7 @@ from ..llm import LLM, Meter
 from ..retrieval.index import Retriever
 from ..runtime.agent import load_definition
 from ..schemas import EvalCase, EvalSet, RetrievalConfig
+from .generator import initial_retrieval
 from .judge import resolve_fact_present
 
 
@@ -60,11 +62,18 @@ def evaluate_retrieval(run_dir: str | Path, settings: Settings | None = None,
     today = today or dt.date.today()
     run = Path(run_dir)
     es = EvalSet.model_validate_json((run / "04_evals/eval_set.json").read_text())
-    d, kdir = load_definition(run / "agent_definition.json")
-    docs = load_folder(kdir)
+    if (run / "agent_definition.json").exists():   # a full factory run: use the shipped agent's chunking
+        d, kdir = load_definition(run / "agent_definition.json")
+        docs, name, retrieval = load_folder(kdir), d.name, d.retrieval
+        chunking = "the shipped agent's"
+    else:                                          # an exam from `make-exam`: no agent was built
+        docs = load_folder(run / "knowledge")
+        req = json.loads((run / "02_requirements/requirements.json").read_text())
+        name, retrieval = req.get("agent_name", run.name), initial_retrieval(docs, "")
+        chunking = "the agent generator's default"
     cases = [c for c in es.cases if not c.should_refuse and c.category != "tool"]
-    base = d.retrieval.model_copy(update={"mode": "bm25", "embed_model": "", "rerank_model": "",
-                                          "query_expansion": False})
+    base = retrieval.model_copy(update={"mode": "bm25", "embed_model": "", "rerank_model": "",
+                                        "query_expansion": False})
     k = base.top_k
     llm = LLM(settings, Meter()) if settings.embed_model else None
 
@@ -97,8 +106,8 @@ def evaluate_retrieval(run_dir: str | Path, settings: Settings | None = None,
         for c in cases:
             per_case[c.id][name] = c.id in hits_k
 
-    result = {"agent": d.name, "run": str(run), "top_k": k, "n_cases": len(cases),
-              "chunk_size": base.chunk_size, "settings": settings.describe(), "variants": rows,
+    result = {"agent": name, "run": str(run), "top_k": k, "n_cases": len(cases), "n_docs": len(docs),
+              "chunk_size": base.chunk_size, "chunking": chunking, "settings": settings.describe(), "variants": rows,
               "per_case": per_case, "date": today.isoformat()}
     out = Path(out_dir or run / "retrieval_eval")
     out.mkdir(parents=True, exist_ok=True)
@@ -115,12 +124,14 @@ def _pct(x) -> str:
 def to_markdown(res: dict) -> str:
     k, n = res["top_k"], res["n_cases"]
     md = [f"# Retrieval evaluation - {res['agent']}", "",
-          f"The same {n} questions from the run's frozen exam, searched with each method. Only questions the agent "
+          f"The same {n} questions from the run's frozen exam over {res.get('n_docs', '?')} documents, searched with "
+          f"each method. Only questions the agent "
           f"should answer from the documents count (refusal and tool questions have no passage to find).", "",
           f"A **hit** means every expected source document is retrieved and at least half of the question's key "
           f"facts appear in the retrieved passages (the same rule as the run report). The agent reads the top "
-          f"{k} passages; hit@3 checks only the top 3, so it shows ranking quality. Chunking is the shipped "
-          f"agent's ({res['chunk_size']} words); query expansion is off for every method.", "",
+          f"{k} passages; hit@3 checks only the top 3, so it shows ranking quality. Chunking is "
+          f"{res.get('chunking', 'the shipped agent' + chr(39) + 's')} ({res['chunk_size']} words); query expansion is "
+          f"off for every method.", "",
           f"| Search method | Hit rate @{k} | Hit rate @3 | Dev @{k} | Holdout @{k} |",
           "|---|---|---|---|---|"]
     ok = [v for v in res["variants"] if "error" not in v]

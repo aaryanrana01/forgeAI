@@ -166,8 +166,8 @@ def cmd_retrieval_eval(args) -> int:
     """BM25 vs hybrid vs reranker on a finished run's exam - no answering model needed."""
     from .stages.retrieval_eval import evaluate_retrieval
     run = Path(args.run)
-    if not (run / "04_evals/eval_set.json").exists() or not (run / "agent_definition.json").exists():
-        print(f"retrieval-eval skipped: {run} has no finished factory run (no eval set / agent definition).")
+    if not (run / "04_evals/eval_set.json").exists() or not (run / "knowledge").exists():
+        print(f"retrieval-eval skipped: {run} has no exam (run `build` or `make-exam` first).")
         return 1
     s = _settings(args)
     if not s.embed_model and not s.rerank_model:
@@ -179,12 +179,38 @@ def cmd_retrieval_eval(args) -> int:
     return 0
 
 
+def cmd_make_exam(args) -> int:
+    """Stages 0-4 only: a (bigger) verified exam for retrieval benchmarking, no agent runs."""
+    from .pipeline import build_exam
+    notes = Path(args.notes).read_text() if args.notes else ""
+    mode = "interactive" if args.interactive else ("notes" if notes else "unattended")
+    res = build_exam(args.brief, args.docs, args.out, settings=_settings(args), budget=_budget(args),
+                     intake_mode=mode, requester_notes=notes, ask=_ask if args.interactive else None,
+                     n_questions=args.questions, force=args.force)
+    print(json.dumps(res, indent=2))
+    return 0 if not res.get("halted") else 2
+
+
 def cmd_doctor(args) -> int:
     s = _settings(args)
     ok, msg = ping(s)
     print(json.dumps(s.describe(), indent=2))
     print(("OK  " if ok else "FAIL ") + msg)
     return 0 if ok else 1
+
+
+def cmd_serve(args) -> int:
+    """The web app: FastAPI backend (+ the built React frontend from web/dist, if present)."""
+    try:
+        import uvicorn
+    except ImportError:
+        print("The web app needs FastAPI and uvicorn: pip install -r requirements.txt")
+        return 1
+    dist = ROOT / "web/dist/index.html"
+    print(f"ForgeAI web app: http://{args.host}:{args.port}" + ("" if dist.exists() else
+          "   (API only - build the frontend with: cd web && npm install && npm run build)"))
+    uvicorn.run("forgeai.api.server:app", host=args.host, port=args.port, log_level="warning")
+    return 0
 
 
 def cmd_ui(args) -> int:
@@ -244,6 +270,21 @@ def main(argv=None) -> int:
     cp.add_argument("--out")
     cp.set_defaults(fn=cmd_compare)
 
+    mx = sub.add_parser("make-exam", help="build only a verified exam (stages 0-4), e.g. a bigger one for "
+                                          "retrieval-eval; no agent runs")
+    mx.add_argument("--brief", required=True)
+    mx.add_argument("--docs", required=True)
+    mx.add_argument("--out", required=True)
+    gx = mx.add_mutually_exclusive_group()
+    gx.add_argument("--interactive", action="store_true", help="answer the intake questions in the terminal")
+    gx.add_argument("--notes", help="answer the intake questions from a requester-notes file")
+    mx.add_argument("--questions", type=int, help="number of document questions to aim for (default: the "
+                                                  "standard ~27-case exam)")
+    mx.add_argument("--force", action="store_true", help="continue even if the groundability guard blocks")
+    mx.add_argument("--max-tokens", type=int)
+    mx.add_argument("--max-minutes", type=float)
+    mx.set_defaults(fn=cmd_make_exam)
+
     re_ = sub.add_parser("retrieval-eval", help="BM25 vs hybrid vs reranker on a finished run's exam "
                                                 "(no answering model needed)")
     re_.add_argument("--run", required=True)
@@ -252,6 +293,10 @@ def main(argv=None) -> int:
 
     sub.add_parser("doctor", help="check the model backend").set_defaults(fn=cmd_doctor)
     sub.add_parser("ui", help="launch the Streamlit UI").set_defaults(fn=cmd_ui)
+    sv = sub.add_parser("serve", help="launch the React web app + API (http://127.0.0.1:8000)")
+    sv.add_argument("--host", default="127.0.0.1")
+    sv.add_argument("--port", type=int, default=8000)
+    sv.set_defaults(fn=cmd_serve)
     args = p.parse_args(argv)
     return args.fn(args)
 

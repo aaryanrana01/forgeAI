@@ -7,3 +7,7 @@ __pycache__/
 runs/ui_*/
 runs/smoke_*/
 .DS_Store
+
+# web app
+web/node_modules/
+web/dist/

@@ -92,7 +92,14 @@ _GENERIC_Q = {"assistant", "user", "staff", "shore", "respons", "response", "que
 
 
 def note_lines(notes: str) -> list[str]:
-    return [ln.strip().lstrip("-").strip() for ln in notes.splitlines() if ln.strip().startswith("-")]
+    """One entry per '-' bullet; indented lines under a bullet continue it (wrapped notes)."""
+    out: list[str] = []
+    for ln in notes.splitlines():
+        if ln.strip().startswith("-"):
+            out.append(ln.strip().lstrip("-").strip())
+        elif out and ln.strip() and ln[:1].isspace():
+            out[-1] += " " + ln.strip()
+    return out
 
 
 def best_note_line(question: str, notes: str) -> str:

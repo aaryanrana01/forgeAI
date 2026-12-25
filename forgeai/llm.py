@@ -34,6 +34,11 @@ class BudgetExceeded(RuntimeError):
     pass
 
 
+class DailyLimitReached(BudgetExceeded):
+    """The provider's daily quota is used up. Not a per-call failure: the whole run stops (so no
+    stage mistakes it for one bad question) and the same command resumes from the cache later."""
+
+
 class PlaceholderCopied(ValueError):
     pass
 
@@ -243,6 +248,10 @@ class LLM:
             # leave it out of the reply, and leave room for the JSON after it
             body.update({"reasoning_effort": "low", "include_reasoning": False,
                          "max_tokens": max(max_tokens, 1024)})
+        elif "qwen3" in self.model.lower():
+            # Qwen3 models "think" by default; the factory needs short JSON answers, so switch thinking off
+            # (Groq: reasoning_effort "none" = no reasoning tokens, which also saves the daily token budget)
+            body["reasoning_effort"] = "none"
         if schema is not None:
             body["response_format"] = {"type": "json_object"}
         headers = {"Authorization": f"Bearer {self.settings.api_key}"} if self.settings.api_key else {}
@@ -254,7 +263,7 @@ class LLM:
                 if r.status_code == 429:  # free tiers rate-limit: back off
                     wait = float(r.headers.get("retry-after", 5 * (attempt + 1)))
                     if wait > 120:  # a daily cap, not a per-minute one: waiting inside the run is pointless
-                        raise LLMError(
+                        raise DailyLimitReached(
                             f"rate limit reached for {self.model} (retry after {wait / 60:.0f} min). Run the same "
                             "command again later: every finished model call is cached, so it resumes quickly.")
                     last_err = f"429 rate limited (waited {wait:.0f}s)"
@@ -268,7 +277,7 @@ class LLM:
                 usage = data.get("usage", {}) or {}
                 return (data["choices"][0]["message"].get("content") or "",
                         usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0))
-            except LLMError:
+            except (LLMError, BudgetExceeded):
                 raise
             except Exception as e:
                 last_err = e

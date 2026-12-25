@@ -186,7 +186,7 @@ def test_doctor_checks_the_embedding_model_is_pulled(monkeypatch):
 
 @pytest.mark.parametrize("wait", ["3600"])
 def test_a_daily_groq_limit_stops_with_a_clear_message_instead_of_hanging(monkeypatch, wait):
-    from forgeai.llm import LLMError
+    from forgeai.llm import DailyLimitReached, LLMError
 
     class R429(_Resp):
         def __init__(self):
@@ -195,8 +195,10 @@ def test_a_daily_groq_limit_stops_with_a_clear_message_instead_of_hanging(monkey
 
     monkeypatch.setattr("forgeai.llm.requests.post", lambda *a, **k: R429())
     llm = LLM(Settings(backend="openai", model="llama-3.3-70b-versatile", use_cache=False), Meter())
-    with pytest.raises(LLMError, match="Run the same command again later"):
+    with pytest.raises(DailyLimitReached, match="Run the same command again later") as err:
         llm.chat([{"role": "user", "content": "hi"}], task="t")
+    # not an LLMError: stages that skip one failed question on LLMError must not swallow a daily limit
+    assert not isinstance(err.value, LLMError)
 
 
 def test_retrieval_eval_bm25_reproduces_the_committed_report(tmp_path):
@@ -237,3 +239,46 @@ def test_retrieval_eval_reports_missing_embeddings_instead_of_faking_a_result(tm
                                                                cache_dir=str(tmp_path / "c")), tmp_path / "out")
     hybrid = res["variants"][1]
     assert "error" in hybrid and "embeddings unavailable" in hybrid["error"]
+
+
+def test_bigger_exam_plan_scales_every_category_and_keeps_document_questions_exact():
+    from forgeai.stages.evalgen import plan_for_size
+
+    p = plan_for_size(120)
+    assert p["answerable"] + p["cross_doc"] + p["edge_ambiguous"] == 120
+    assert p["cross_doc"] == 18 and p["edge_ambiguous"] == 24 and p["out_of_scope"] == 12
+    assert p["tool"] == 0 and plan_for_size(120, has_table=True)["tool"] == 8
+
+
+def test_reasoning_models_are_asked_for_short_answers(monkeypatch):
+    sent = []
+
+    class OK(_Resp):
+        def __init__(self):
+            super().__init__({"choices": [{"message": {"content": "{}"}}], "usage": {}})
+
+    def fake_post(url, json=None, headers=None, timeout=None):
+        sent.append(json)
+        return OK()
+
+    monkeypatch.setattr("forgeai.llm.requests.post", fake_post)
+    for model in ("qwen/qwen3.8-27b", "openai/gpt-oss-120b", "some-other-model"):
+        LLM(Settings(backend="openai", model=model, use_cache=False), Meter()).chat(
+            [{"role": "user", "content": "hi"}], task="t", max_tokens=40)
+    qwen, oss, other = sent
+    assert qwen["reasoning_effort"] == "none"
+    assert oss["reasoning_effort"] == "low" and oss["include_reasoning"] is False and oss["max_tokens"] >= 1024
+    assert "reasoning_effort" not in other and other["max_tokens"] == 40
+
+
+
+def test_wrapped_requester_notes_are_read_as_whole_bullets():
+    from forgeai.stages.intake import note_lines
+
+    maritime = note_lines((ROOT / "demos/maritime_safety/requester_notes.md").read_text())
+    inspection = next(n for n in maritime if n.startswith("Inspection results"))
+    assert inspection.endswith("send people to the fleet safety desk."), inspection
+    assert len(maritime) == 5
+    hr_text = (ROOT / "demos/hr_policy/requester_notes.md").read_text()
+    hr = note_lines(hr_text)
+    assert len(hr) == sum(1 for ln in hr_text.splitlines() if ln.strip().startswith("-"))
