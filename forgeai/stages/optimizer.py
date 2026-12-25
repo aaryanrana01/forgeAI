@@ -158,8 +158,14 @@ class Optimizer:
         if not cur.query_expansion:
             add("query_expansion", query_expansion=True)
             add("query_expansion+top_k+3", query_expansion=True, top_k=min(12, cur.top_k + 3))
-        if self.ctx.settings.embed_model and cur.mode != "hybrid":
-            add("hybrid", mode="hybrid")
+        st = self.ctx.settings
+        if st.embed_model and cur.mode != "hybrid":
+            add("hybrid", mode="hybrid", embed_model=st.embed_model)
+        if st.rerank_model and not cur.rerank_model:
+            add("rerank", rerank_model=st.rerank_model, rerank_depth=st.rerank_depth)
+            if st.embed_model and cur.mode != "hybrid":
+                add("hybrid+rerank", mode="hybrid", embed_model=st.embed_model,
+                    rerank_model=st.rerank_model, rerank_depth=st.rerank_depth)
 
         def hit_rate(cfg: RetrievalConfig) -> tuple[float, set[str]]:
             r = Retriever(self.docs, cfg, llm=self.ctx.llm, embed_model=self.ctx.settings.embed_model,

@@ -39,6 +39,10 @@ def _settings(args) -> Settings:
             s.judge_model = args.model
     if getattr(args, "judge_model", None):
         s.judge_model = args.judge_model
+    if getattr(args, "embed_model", None):
+        s.embed_model = args.embed_model
+    if getattr(args, "rerank_model", None):
+        s.rerank_model = args.rerank_model
     if getattr(args, "no_cache", False):
         s.use_cache = False
     return s
@@ -174,6 +178,9 @@ def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="forgeai", description="ForgeAI - the agent that builds agents")
     p.add_argument("--model", help="factory/agent model (overrides FORGE_MODEL)")
     p.add_argument("--judge-model", help="judge model (overrides FORGE_JUDGE_MODEL)")
+    p.add_argument("--embed-model", help="embedding model for hybrid search, e.g. bge-m3 (overrides FORGE_EMBED_MODEL)")
+    p.add_argument("--rerank-model", help="cross-encoder reranker, e.g. BAAI/bge-reranker-base "
+                                          "(overrides FORGE_RERANK_MODEL)")
     p.add_argument("--no-cache", action="store_true")
     sub = p.add_subparsers(dest="cmd", required=True)
 

@@ -16,6 +16,9 @@ def chat_loop(definition_path: str | Path, *, settings: Settings | None = None, 
     d, kdir = load_definition(definition_path)
     llm = LLM(settings, Meter(Budget()), responder=default_responder(settings))
     rt = AgentRuntime(d, kdir, llm, embed_model=settings.embed_model)
+    if rt.retriever.degraded:
+        print("! this agent was built with hybrid search, but its embedding model is unavailable - "
+              "searching with BM25 only (run `python -m forgeai doctor`)")
     print(f"\n{d.name} (definition v{d.version}) - {d.description}")
     print(f"knowledge: {kdir}  |  tools: {[t.name for t in d.tools] or 'none'}  |  model: {settings.model}")
     print("Type a question. Commands: /quit, /json (toggle raw output), /reset\n")

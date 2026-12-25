@@ -170,8 +170,15 @@ def _run_factory(brief_path: str | Path, docs_dir: str | Path, out_dir: str | Pa
     ctx.log(f"  judge accuracy on probes: LLM {cal['llm_judge_accuracy']:.0%}, with code checks "
             f"{cal['combined_accuracy']:.0%}; LLM grounding vote {'on' if cal['llm_grounding_vote_enabled'] else 'OFF'}")
 
+    runtimes: list[AgentRuntime] = []
+
     def runtime_for(d: AgentDefinition) -> AgentRuntime:
-        return AgentRuntime(d, knowledge, ctx.llm, embed_model=settings.embed_model, docs=docs, today=today)
+        rt = AgentRuntime(d, knowledge, ctx.llm, embed_model=settings.embed_model, docs=docs, today=today)
+        if rt.retriever.degraded and not any(r.retriever.degraded for r in runtimes):
+            ctx.log("  ⚠ hybrid search was requested but the embeddings are unavailable - this agent searches "
+                    "with BM25 only (run `python -m forgeai doctor`)")
+        runtimes.append(rt)
+        return rt
 
     # ------------------------------------------------------------ tournament
     tournament = None
@@ -314,9 +321,15 @@ def _run_factory(brief_path: str | Path, docs_dir: str | Path, out_dir: str | Pa
     cal.update({"order_checks": judge.order_checks, "order_disagreements": judge.order_disagreements})
     ctx.save_json("04_evals/judge_calibration.json", cal)
     usage = ctx.meter.snapshot()
+    settings_desc = settings.describe()
+    settings_desc["retrieval_warnings"] = (
+        (["hybrid search fell back to BM25 because the embeddings were unavailable"]
+         if any(r.retriever.degraded for r in runtimes) else [])
+        + (["the reranker failed, so search kept the hybrid/BM25 order"]
+           if any(r.retriever.rerank_degraded for r in runtimes) else []))
     report = build_report(req=req, gr=gr, tool_audit=tool_audit, tournament=tournament, cards=cards, log=log,
                           final_results=best_results, final_def=final_def, calibration=cal, meter=usage,
-                          settings=settings.describe(), eval_meta=es.meta, stop_reason=stop_reason,
+                          settings=settings_desc, eval_meta=es.meta, stop_reason=stop_reason,
                           best_label=best_card.label, fake_backend=settings.backend == "fake")
     ctx.save_text("REPORT.md", report)
     meta.update({"finished": dt.datetime.now().isoformat(timespec="seconds"), "stop_reason": stop_reason,

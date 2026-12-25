@@ -8,6 +8,7 @@ dependencies = ["pydantic>=2.6", "requests>=2.31", "pypdf>=4.0", "pyyaml>=6.0", 
 [project.optional-dependencies]
 ui = ["streamlit>=1.35"]
 dev = ["pytest>=8.0", "reportlab>=4.0"]
+rerank = ["sentence-transformers>=3.0"]
 
 [project.scripts]
 forgeai = "forgeai.cli:main"

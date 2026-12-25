@@ -156,3 +156,22 @@ def test_optimizer_rejects_rules_that_leak_eval_answers(tmp_path):
     rules = d.prompt.answering_rules
     assert not any("21" in r for r in rules), "leaking rule must be rejected"
     assert any("exactly" in r for r in rules) and len(patches) == 1
+
+
+def test_hybrid_that_falls_back_to_bm25_is_flagged_in_the_report(tmp_path):
+    """Asking for hybrid search with no reachable embedding model must never pass silently as 'hybrid'."""
+    from forgeai.pipeline import run_factory
+    from forgeai.schemas import AgentDefinition
+
+    s = _settings()
+    s.embed_model = "bge-m3"  # the fake backend has no embeddings, so the retriever falls back
+    out = tmp_path / "hr_hybrid"
+    res = run_factory(ROOT / "demos/hr_policy/brief.md", ROOT / "demos/hr_policy/docs", out, settings=s,
+                      intake_mode="notes", requester_notes=(ROOT / "demos/hr_policy/requester_notes.md").read_text(),
+                      n_candidates=1, max_iterations=0)
+    assert not res["halted"]
+    d = AgentDefinition.model_validate_json((out / "agent_definition.json").read_text())
+    assert d.retrieval.mode == "hybrid" and d.retrieval.embed_model == "bge-m3"
+    report = (out / "REPORT.md").read_text()
+    assert "embeddings `bge-m3`" in report
+    assert "hybrid search fell back to BM25" in report

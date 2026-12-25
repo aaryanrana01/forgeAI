@@ -34,8 +34,18 @@ class Settings:
     # A different model family for judging reduces self-preference bias.
     # Falls back to `model` when not set.
     judge_model: str = field(default_factory=lambda: os.getenv("FORGE_JUDGE_MODEL", ""))
-    # Optional embedding model for hybrid retrieval (Ollama only). Empty = BM25 only.
+    # Optional embedding model for hybrid retrieval (BM25 + dense vectors). Empty = BM25 only.
+    # Embeddings have their OWN provider, so the agent can run on Groq while a
+    # local Ollama model (e.g. bge-m3) makes the embeddings.
     embed_model: str = field(default_factory=lambda: os.getenv("FORGE_EMBED_MODEL", ""))
+    # "ollama" (default, local) | "openai" (any OpenAI-compatible /embeddings endpoint)
+    embed_backend: str = field(default_factory=lambda: os.getenv("FORGE_EMBED_BACKEND", "ollama"))
+    embed_base_url: str = field(default_factory=lambda: os.getenv("FORGE_EMBED_BASE_URL", ""))
+    embed_api_key: str = field(default_factory=lambda: os.getenv("FORGE_EMBED_API_KEY", ""))
+    # Optional cross-encoder reranker (sentence-transformers model id, e.g.
+    # BAAI/bge-reranker-base). Re-sorts the top `rerank_depth` passages. Empty = off.
+    rerank_model: str = field(default_factory=lambda: os.getenv("FORGE_RERANK_MODEL", ""))
+    rerank_depth: int = field(default_factory=lambda: int(os.getenv("FORGE_RERANK_DEPTH", "20")))
     base_url: str = field(default_factory=lambda: os.getenv("FORGE_BASE_URL", ""))
     api_key: str = field(default_factory=lambda: os.getenv("FORGE_API_KEY", ""))
     timeout: int = field(default_factory=lambda: int(os.getenv("FORGE_TIMEOUT", "300")))
@@ -49,6 +59,9 @@ class Settings:
             self.base_url = "http://localhost:11434" if self.backend == "ollama" else "https://api.groq.com/openai/v1"
         if not self.judge_model:
             self.judge_model = self.model
+        if not self.embed_base_url:
+            self.embed_base_url = ("http://localhost:11434" if self.embed_backend == "ollama"
+                                   else "https://api.openai.com/v1")
 
     def describe(self) -> dict:
         return {
@@ -56,6 +69,8 @@ class Settings:
             "model": self.model if self.backend != "fake" else "fake-scripted-test-model",
             "judge_model": self.judge_model if self.backend != "fake" else "fake-scripted-test-model",
             "embed_model": self.embed_model or None,
+            "embed_backend": (self.embed_backend if self.embed_model else None),
+            "rerank_model": self.rerank_model or None,
             "base_url": self.base_url if self.backend != "fake" else None,
             "seed": self.seed,
         }

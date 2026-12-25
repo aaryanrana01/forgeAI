@@ -45,7 +45,21 @@ def settings_from_sidebar() -> Settings:
     s.model = st.sidebar.text_input("Factory / agent model", s.model)
     s.judge_model = st.sidebar.text_input("Judge model", s.judge_model,
                                           help="A different model family reduces self-preference bias")
-    s.embed_model = st.sidebar.text_input("Embedding model (optional, Ollama)", s.embed_model)
+    s.embed_model = st.sidebar.text_input("Embedding model (optional, hybrid search)", s.embed_model,
+                                          help="e.g. bge-m3 via Ollama. Empty = BM25 keyword search only")
+    if s.embed_model:
+        ebs = ["ollama", "openai"]
+        s.embed_backend = st.sidebar.selectbox("Embedding backend", ebs,
+                                               index=ebs.index(s.embed_backend) if s.embed_backend in ebs else 0,
+                                               help="Independent of the chat backend: e.g. Groq answers, Ollama embeds")
+        s.embed_base_url = st.sidebar.text_input("Embedding base URL", s.embed_base_url if s.embed_backend ==
+                                                 Settings().embed_backend else
+                                                 ("http://localhost:11434" if s.embed_backend == "ollama"
+                                                  else "https://api.openai.com/v1"))
+        if s.embed_backend == "openai":
+            s.embed_api_key = st.sidebar.text_input("Embedding API key", s.embed_api_key, type="password")
+    s.rerank_model = st.sidebar.text_input("Reranker (optional)", s.rerank_model,
+                                           help="cross-encoder, e.g. BAAI/bge-reranker-base. Empty = off")
     default_url = s.base_url if s.backend == Settings().backend else (
         "http://localhost:11434" if s.backend == "ollama" else os.getenv("FORGE_BASE_URL", "https://api.groq.com/openai/v1"))
     s.base_url = st.sidebar.text_input("Base URL", default_url)

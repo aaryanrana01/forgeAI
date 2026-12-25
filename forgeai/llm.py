@@ -238,17 +238,27 @@ class LLM:
         body: dict[str, Any] = {"model": self.model, "messages": messages,
                                 "temperature": temperature, "max_tokens": max_tokens,
                                 "seed": self.settings.seed}
+        if "gpt-oss" in self.model:
+            # reasoning models spend hidden tokens before the answer: keep reasoning short,
+            # leave it out of the reply, and leave room for the JSON after it
+            body.update({"reasoning_effort": "low", "include_reasoning": False,
+                         "max_tokens": max(max_tokens, 1024)})
         if schema is not None:
             body["response_format"] = {"type": "json_object"}
         headers = {"Authorization": f"Bearer {self.settings.api_key}"} if self.settings.api_key else {}
-        last_err = None
-        for attempt in range(5):
+        last_err: Exception | str | None = None
+        for attempt in range(8):
             try:
                 r = requests.post(f"{self.settings.base_url.rstrip('/')}/chat/completions",
                                   json=body, headers=headers, timeout=self.settings.timeout)
                 if r.status_code == 429:  # free tiers rate-limit: back off
                     wait = float(r.headers.get("retry-after", 5 * (attempt + 1)))
-                    time.sleep(min(wait, 60))
+                    if wait > 120:  # a daily cap, not a per-minute one: waiting inside the run is pointless
+                        raise LLMError(
+                            f"rate limit reached for {self.model} (retry after {wait / 60:.0f} min). Run the same "
+                            "command again later: every finished model call is cached, so it resumes quickly.")
+                    last_err = f"429 rate limited (waited {wait:.0f}s)"
+                    time.sleep(wait)
                     continue
                 if r.status_code == 400 and schema is not None and "json" in r.text.lower():
                     body.pop("response_format", None)  # server rejected JSON mode; rely on parsing
@@ -256,8 +266,10 @@ class LLM:
                 r.raise_for_status()
                 data = r.json()
                 usage = data.get("usage", {}) or {}
-                return (data["choices"][0]["message"]["content"] or "",
+                return (data["choices"][0]["message"].get("content") or "",
                         usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0))
+            except LLMError:
+                raise
             except Exception as e:
                 last_err = e
                 time.sleep(2 * (attempt + 1))
@@ -301,25 +313,82 @@ class LLM:
 
     # ---------------------------------------------------------- embeddings
     def embed(self, texts: list[str], embed_model: str) -> list[list[float]]:
+        """Embeddings come from their own provider (settings.embed_backend), independent of
+        the chat backend: e.g. the agent runs on Groq while Ollama serves bge-m3 locally."""
         if self.settings.backend == "fake":
             raise LLMError("embeddings unavailable on fake backend")
-        if self.settings.backend != "ollama":
-            raise LLMError("embeddings are only wired for Ollama")
+        backend = self.settings.embed_backend
+        base = self.settings.embed_base_url.rstrip("/")
         out: list[list[float]] = []
         for i in range(0, len(texts), 32):
             batch = texts[i : i + 32]
             t0 = time.time()
-            r = requests.post(f"{self.settings.base_url}/api/embed",
-                              json={"model": embed_model, "input": batch}, timeout=self.settings.timeout)
-            r.raise_for_status()
-            out.extend(r.json()["embeddings"])
+            if backend == "ollama":
+                r = requests.post(f"{base}/api/embed", json={"model": embed_model, "input": batch},
+                                  timeout=self.settings.timeout)
+                r.raise_for_status()
+                vecs = r.json()["embeddings"]
+            elif backend == "openai":
+                headers = ({"Authorization": f"Bearer {self.settings.embed_api_key}"}
+                           if self.settings.embed_api_key else {})
+                r = requests.post(f"{base}/embeddings", json={"model": embed_model, "input": batch},
+                                  headers=headers, timeout=self.settings.timeout)
+                r.raise_for_status()
+                data = sorted(r.json()["data"], key=lambda d: d.get("index", 0))
+                vecs = [d["embedding"] for d in data]
+            else:
+                raise LLMError(f"unknown embed backend {backend!r} (use 'ollama' or 'openai')")
+            if len(vecs) != len(batch):
+                raise LLMError(f"embedding endpoint returned {len(vecs)} vectors for {len(batch)} texts")
+            out.extend(vecs)
             self.meter.record(task="embed", model=embed_model, prompt_tokens=sum(len(t) for t in batch) // 4,
                               completion_tokens=0, latency=time.time() - t0, cached=False)
         return out
 
 
+def _has_model(names: list[str], m: str) -> bool:
+    return any(n == m or n.startswith(m + ":") or n.split(":")[0] == m for n in names)
+
+
+def _ping_embeddings(settings: Settings) -> tuple[bool, str]:
+    if not settings.embed_model:
+        return True, ""
+    base = settings.embed_base_url.rstrip("/")
+    try:
+        if settings.embed_backend == "ollama":
+            r = requests.get(f"{base}/api/tags", timeout=5)
+            r.raise_for_status()
+            names = [m["name"] for m in r.json().get("models", [])]
+            if not _has_model(names, settings.embed_model):
+                return False, (f"embedding model {settings.embed_model!r} is not pulled in Ollama at {base}. "
+                               f"Run `ollama pull {settings.embed_model}`.")
+            return True, f"embeddings OK ({settings.embed_model} via Ollama)"
+        headers = ({"Authorization": f"Bearer {settings.embed_api_key}"} if settings.embed_api_key else {})
+        r = requests.post(f"{base}/embeddings", json={"model": settings.embed_model, "input": ["ping"]},
+                          headers=headers, timeout=15)
+        r.raise_for_status()
+        return True, f"embeddings OK ({settings.embed_model} via {base})"
+    except requests.ConnectionError:
+        hint = "start the Ollama app" if settings.embed_backend == "ollama" else "check FORGE_EMBED_BASE_URL"
+        return False, f"cannot reach the embedding server at {base} - {hint}"
+    except Exception as e:  # noqa: BLE001
+        return False, f"embedding check failed: {e}"
+
+
+def _ping_reranker(settings: Settings) -> tuple[bool, str]:
+    if not settings.rerank_model:
+        return True, ""
+    try:
+        import sentence_transformers  # noqa: F401
+    except ImportError:
+        return False, ("FORGE_RERANK_MODEL is set but sentence-transformers is not installed. "
+                       "Run `pip install -r requirements-rerank.txt`.")
+    return True, f"reranker library OK ({settings.rerank_model} downloads on first use)"
+
+
 def ping(settings: Settings) -> tuple[bool, str]:
-    """Health check used by `forgeai doctor`."""
+    """Health check used by `forgeai doctor`: the chat backend, then the embedding
+    provider and the reranker if they are configured."""
     if settings.backend == "fake":
         return True, "fake backend (tests only)"
     try:
@@ -327,21 +396,34 @@ def ping(settings: Settings) -> tuple[bool, str]:
             r = requests.get(f"{settings.base_url}/api/tags", timeout=5)
             r.raise_for_status()
             names = [m["name"] for m in r.json().get("models", [])]
-            missing = [m for m in {settings.model, settings.judge_model, settings.embed_model} if m and
-                       not any(n == m or n.startswith(m + ":") or n.split(":")[0] == m for n in names)]
+            missing = [m for m in {settings.model, settings.judge_model} if m and not _has_model(names, m)]
             if missing:
                 return False, f"Ollama is up but these models are not pulled: {missing}. Run `ollama pull <name>`."
-            return True, f"Ollama OK; models available: {names}"
-        headers = {"Authorization": f"Bearer {settings.api_key}"} if settings.api_key else {}
-        r = requests.get(f"{settings.base_url.rstrip('/')}/models", headers=headers, timeout=10)
-        r.raise_for_status()
-        return True, "OpenAI-compatible endpoint OK"
+            msgs = [f"Ollama OK; models available: {names}"]
+        else:
+            headers = {"Authorization": f"Bearer {settings.api_key}"} if settings.api_key else {}
+            r = requests.get(f"{settings.base_url.rstrip('/')}/models", headers=headers, timeout=10)
+            r.raise_for_status()
+            ids = [m.get("id", "") for m in r.json().get("data", [])]
+            if ids:
+                missing = [m for m in {settings.model, settings.judge_model} if m and m not in ids]
+                if missing:
+                    return False, (f"the endpoint does not serve {missing}. Available models include: "
+                                   f"{sorted(ids)[:15]}")
+            msgs = ["OpenAI-compatible endpoint OK"]
     except requests.ConnectionError:
         hint = ("start the Ollama app (or run `ollama serve`)" if settings.backend == "ollama"
                 else "check FORGE_BASE_URL and your network")
         return False, f"cannot connect to {settings.base_url} - {hint}"
     except Exception as e:  # noqa: BLE001
         return False, f"backend unreachable: {e}"
+    for check in (_ping_embeddings, _ping_reranker):
+        ok, msg = check(settings)
+        if not ok:
+            return False, msg
+        if msg:
+            msgs.append(msg)
+    return True, "; ".join(msgs)
 
 
 def default_responder(settings: Settings):

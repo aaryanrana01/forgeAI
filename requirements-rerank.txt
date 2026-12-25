@@ -1,0 +1,2 @@
+# Optional: cross-encoder reranker (FORGE_RERANK_MODEL). Pulls in PyTorch (CPU is enough).
+sentence-transformers>=3.0

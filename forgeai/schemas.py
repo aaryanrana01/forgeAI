@@ -120,6 +120,9 @@ class RetrievalConfig(BaseModel):
     mode: Literal["bm25", "hybrid"] = "bm25"
     query_expansion: bool = False    # LLM adds synonyms/keywords before searching
     min_relevance: float = 0.0       # 0..1 query-term coverage below which context is dropped
+    embed_model: str = ""            # embedding model used when mode == "hybrid" (recorded so the agent is reproducible)
+    rerank_model: str = ""           # cross-encoder that re-sorts the top candidates; "" = off
+    rerank_depth: int = 20           # how many candidates the reranker reads
     rationale: str = ""
 
 

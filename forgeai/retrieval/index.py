@@ -1,6 +1,7 @@
 """BM25 retriever (no external services needed) with optional hybrid dense
-search through Ollama embeddings, fused with Reciprocal Rank Fusion, and an
-optional LLM query-expansion step."""
+search (embeddings from Ollama or any OpenAI-compatible endpoint), fused with
+Reciprocal Rank Fusion, an optional cross-encoder reranker, and an optional LLM
+query-expansion step."""
 
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ from ..schemas import BaseModel
 from ..schemas import RetrievalConfig
 from ..textutil import tokens
 from .chunker import Chunk, chunk_documents
+from .rerank import Reranker
 
 __all__ = ["Retriever", "RetrievalConfig", "BM25"]
 
@@ -62,24 +64,28 @@ class Retriever:
                  cache_dir: str = ".forge_cache"):
         self.config = config
         self.llm = llm
-        self.embed_model = embed_model
+        # the agent definition records which embedding model it was built with; that wins
+        self.embed_model = config.embed_model or embed_model
         self.chunks: list[Chunk] = chunk_documents(docs, config.chunk_size, config.chunk_overlap,
                                                    config.prepend_headings)
         self.by_id = {c.chunk_id: c for c in self.chunks}
         self.bm25 = BM25([c.text for c in self.chunks])
         self.vectors: list[list[float]] | None = None
         self._cache_dir = Path(cache_dir)
-        if config.mode == "hybrid" and llm is not None and embed_model:
+        if config.mode == "hybrid" and llm is not None and self.embed_model:
             try:
                 self.vectors = self._embed_cached([c.text for c in self.chunks])
             except Exception:  # embeddings unavailable -> degrade to BM25, recorded in .degraded
                 self.vectors = None
         self.degraded = config.mode == "hybrid" and self.vectors is None
+        self.reranker = Reranker(config.rerank_model, cache_dir) if config.rerank_model else None
+        self.rerank_degraded = False
 
     # -------------------------------------------------------------- dense
     def _embed_cached(self, texts: list[str]) -> list[list[float]]:
         self._cache_dir.mkdir(parents=True, exist_ok=True)
-        key = hashlib.sha256((self.embed_model + "\x00".join(texts)).encode()).hexdigest()[:24]
+        backend = getattr(getattr(self.llm, "settings", None), "embed_backend", "ollama")
+        key = hashlib.sha256((backend + "\x01" + self.embed_model + "\x00".join(texts)).encode()).hexdigest()[:24]
         f = self._cache_dir / f"emb_{key}.json"
         if f.exists():
             return json.loads(f.read_text())
@@ -112,9 +118,12 @@ class Retriever:
     # --------------------------------------------------------------- search
     def search(self, query: str, top_k: int | None = None) -> list[tuple[Chunk, float]]:
         k = top_k or self.config.top_k
+        # with a reranker, gather more candidates first and let it choose the final k
+        depth = max(k, self.config.rerank_depth) if self.reranker else k
         q = self.expand(query)
         bm = self.bm25.scores(q)
         order_bm = sorted(range(len(bm)), key=lambda i: -bm[i])
+        scored: list[tuple[Chunk, float]]
         if self.vectors is not None:
             try:
                 qv = self._embed_cached([q])[0]
@@ -126,11 +135,19 @@ class Retriever:
                 for rank, i in enumerate(order_dn[:50]):
                     rrf[i] = rrf.get(i, 0) + 1 / (60 + rank)
                 order = sorted(rrf, key=lambda i: -rrf[i])
-                scored = [(self.chunks[i], rrf[i]) for i in order[:k]]
+                scored = [(self.chunks[i], rrf[i]) for i in order[:depth]]
             except Exception:
-                scored = [(self.chunks[i], bm[i]) for i in order_bm[:k] if bm[i] > 0]
+                scored = [(self.chunks[i], bm[i]) for i in order_bm[:depth] if bm[i] > 0]
         else:
-            scored = [(self.chunks[i], bm[i]) for i in order_bm[:k] if bm[i] > 0]
+            scored = [(self.chunks[i], bm[i]) for i in order_bm[:depth] if bm[i] > 0]
+        if self.reranker and len(scored) > 1:
+            try:
+                # rerank on the user's own question, not the keyword-expanded one
+                rs = self.reranker.scores(query, [c.text for c, _ in scored])
+                scored = sorted(zip([c for c, _ in scored], rs), key=lambda x: -x[1])
+            except Exception:  # library/model missing -> keep the hybrid/BM25 order, recorded
+                self.rerank_degraded = True
+        scored = scored[:k]
         if self.config.min_relevance > 0:
             scored = [(c, s) for c, s in scored if coverage(query, c.text) >= self.config.min_relevance]
         return scored

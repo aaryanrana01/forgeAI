@@ -167,7 +167,7 @@ def select_tools(ctx: RunContext, req: Requirements, brief: str, docs, inv: dict
 
 
 # -------------------------------------------------------------- retrieval
-def initial_retrieval(docs, embed_model: str) -> RetrievalConfig:
+def initial_retrieval(docs, embed_model: str, rerank_model: str = "", rerank_depth: int = 20) -> RetrievalConfig:
     text_docs = [d for d in docs if d.kind != "csv"]
     from ..retrieval.chunker import _paragraphs
     para_lens = [len(p.split()) for d in text_docs for page in (d.pages or [d.text]) for p in _paragraphs(page)
@@ -177,12 +177,17 @@ def initial_retrieval(docs, embed_model: str) -> RetrievalConfig:
     n_docs = len(docs)
     top_k = 5 if n_docs <= 3 else 6
     mode = "hybrid" if embed_model else "bm25"
+    search = (f"mode=hybrid (BM25 + {embed_model} embeddings, fused with Reciprocal Rank Fusion)" if embed_model
+              else "mode=bm25 (no embedding model configured)")
+    if rerank_model:
+        search += f"; cross-encoder reranker {rerank_model} re-sorts the top {rerank_depth} candidates"
     return RetrievalConfig(
         chunk_size=chunk, chunk_overlap=max(20, chunk // 5), prepend_headings=True, top_k=top_k, mode=mode,
-        query_expansion=False, min_relevance=0.0,
+        query_expansion=False, min_relevance=0.0, embed_model=embed_model if embed_model else "",
+        rerank_model=rerank_model, rerank_depth=rerank_depth,
         rationale=(f"median paragraph {med:.0f} words -> chunk {chunk} words (~2-3 paragraphs) with 20% overlap; "
                    f"{n_docs} documents -> top_k {top_k}; section headings prefixed so keyword search sees "
-                   f"the section a chunk came from; mode={mode}" + ("" if embed_model else " (no embedding model configured)")))
+                   f"the section a chunk came from; {search}"))
 
 
 # ----------------------------------------------------------------- prompts
@@ -245,7 +250,8 @@ def run_generator(ctx: RunContext, req: Requirements, gr: GroundabilityReport, b
     ctx.stage("3. Agent generator")
     tools, audit = select_tools(ctx, req, brief, docs, inv)
     ctx.save_json("03_agent/tool_selection.json", audit)
-    retrieval = initial_retrieval(docs, ctx.settings.embed_model)
+    retrieval = initial_retrieval(docs, ctx.settings.embed_model, ctx.settings.rerank_model,
+                                  ctx.settings.rerank_depth)
     ctx.log(f"  retrieval: {retrieval.rationale}")
     styles = list(STYLES)[: max(1, n_candidates)]
     cands = []
