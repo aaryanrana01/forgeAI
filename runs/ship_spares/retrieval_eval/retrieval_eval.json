@@ -1,0 +1,209 @@
+{
+  "agent": "SpareFinder",
+  "run": "runs/ship_spares",
+  "top_k": 6,
+  "n_cases": 12,
+  "chunk_size": 120,
+  "settings": {
+    "backend": "ollama",
+    "model": "qwen2.5:7b-instruct",
+    "judge_model": "qwen2.5:7b-instruct",
+    "embed_model": "bge-m3",
+    "embed_backend": "ollama",
+    "rerank_model": "BAAI/bge-reranker-base",
+    "base_url": "http://localhost:11434",
+    "seed": 7
+  },
+  "variants": [
+    {
+      "variant": "BM25",
+      "n": 12,
+      "hit_at_k": 0.9166666666666666,
+      "hits_at_k": 11,
+      "hit_at_3": 0.9166666666666666,
+      "hits_at_3": 11,
+      "dev": 0.9,
+      "holdout": 1.0,
+      "hit_ids": [
+        "amb-20",
+        "amb-21",
+        "ans-01",
+        "ans-02",
+        "ans-03",
+        "ans-04",
+        "ans-05",
+        "ans-06",
+        "ans-07",
+        "ans-08",
+        "x-09"
+      ]
+    },
+    {
+      "variant": "Hybrid (BM25 + bge-m3)",
+      "n": 12,
+      "hit_at_k": 0.9166666666666666,
+      "hits_at_k": 11,
+      "hit_at_3": 0.9166666666666666,
+      "hits_at_3": 11,
+      "dev": 0.9,
+      "holdout": 1.0,
+      "hit_ids": [
+        "amb-20",
+        "amb-21",
+        "ans-01",
+        "ans-02",
+        "ans-03",
+        "ans-04",
+        "ans-05",
+        "ans-06",
+        "ans-07",
+        "ans-08",
+        "x-09"
+      ]
+    },
+    {
+      "variant": "BM25 + reranker",
+      "n": 12,
+      "hit_at_k": 0.8333333333333334,
+      "hits_at_k": 10,
+      "hit_at_3": 0.8333333333333334,
+      "hits_at_3": 10,
+      "dev": 0.8,
+      "holdout": 1.0,
+      "hit_ids": [
+        "amb-20",
+        "amb-21",
+        "ans-01",
+        "ans-02",
+        "ans-03",
+        "ans-04",
+        "ans-05",
+        "ans-06",
+        "ans-07",
+        "ans-08"
+      ]
+    },
+    {
+      "variant": "Hybrid + reranker",
+      "n": 12,
+      "hit_at_k": 0.9166666666666666,
+      "hits_at_k": 11,
+      "hit_at_3": 0.9166666666666666,
+      "hits_at_3": 11,
+      "dev": 0.9,
+      "holdout": 1.0,
+      "hit_ids": [
+        "amb-19",
+        "amb-20",
+        "amb-21",
+        "ans-01",
+        "ans-02",
+        "ans-03",
+        "ans-04",
+        "ans-05",
+        "ans-06",
+        "ans-07",
+        "ans-08"
+      ]
+    }
+  ],
+  "per_case": {
+    "ans-01": {
+      "category": "answerable",
+      "split": "holdout",
+      "BM25": true,
+      "Hybrid (BM25 + bge-m3)": true,
+      "BM25 + reranker": true,
+      "Hybrid + reranker": true
+    },
+    "ans-02": {
+      "category": "answerable",
+      "split": "dev",
+      "BM25": true,
+      "Hybrid (BM25 + bge-m3)": true,
+      "BM25 + reranker": true,
+      "Hybrid + reranker": true
+    },
+    "ans-03": {
+      "category": "answerable",
+      "split": "dev",
+      "BM25": true,
+      "Hybrid (BM25 + bge-m3)": true,
+      "BM25 + reranker": true,
+      "Hybrid + reranker": true
+    },
+    "ans-04": {
+      "category": "answerable",
+      "split": "dev",
+      "BM25": true,
+      "Hybrid (BM25 + bge-m3)": true,
+      "BM25 + reranker": true,
+      "Hybrid + reranker": true
+    },
+    "ans-05": {
+      "category": "answerable",
+      "split": "dev",
+      "BM25": true,
+      "Hybrid (BM25 + bge-m3)": true,
+      "BM25 + reranker": true,
+      "Hybrid + reranker": true
+    },
+    "ans-06": {
+      "category": "answerable",
+      "split": "dev",
+      "BM25": true,
+      "Hybrid (BM25 + bge-m3)": true,
+      "BM25 + reranker": true,
+      "Hybrid + reranker": true
+    },
+    "ans-07": {
+      "category": "answerable",
+      "split": "holdout",
+      "BM25": true,
+      "Hybrid (BM25 + bge-m3)": true,
+      "BM25 + reranker": true,
+      "Hybrid + reranker": true
+    },
+    "ans-08": {
+      "category": "answerable",
+      "split": "dev",
+      "BM25": true,
+      "Hybrid (BM25 + bge-m3)": true,
+      "BM25 + reranker": true,
+      "Hybrid + reranker": true
+    },
+    "x-09": {
+      "category": "cross_doc",
+      "split": "dev",
+      "BM25": true,
+      "Hybrid (BM25 + bge-m3)": true,
+      "BM25 + reranker": false,
+      "Hybrid + reranker": false
+    },
+    "amb-19": {
+      "category": "edge_ambiguous",
+      "split": "dev",
+      "BM25": false,
+      "Hybrid (BM25 + bge-m3)": false,
+      "BM25 + reranker": false,
+      "Hybrid + reranker": true
+    },
+    "amb-20": {
+      "category": "edge_ambiguous",
+      "split": "dev",
+      "BM25": true,
+      "Hybrid (BM25 + bge-m3)": true,
+      "BM25 + reranker": true,
+      "Hybrid + reranker": true
+    },
+    "amb-21": {
+      "category": "edge_ambiguous",
+      "split": "dev",
+      "BM25": true,
+      "Hybrid (BM25 + bge-m3)": true,
+      "BM25 + reranker": true,
+      "Hybrid + reranker": true
+    }
+  },
+  "date": "2026-12-25"
+}

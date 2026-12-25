@@ -197,3 +197,43 @@ def test_a_daily_groq_limit_stops_with_a_clear_message_instead_of_hanging(monkey
     llm = LLM(Settings(backend="openai", model="llama-3.3-70b-versatile", use_cache=False), Meter())
     with pytest.raises(LLMError, match="Run the same command again later"):
         llm.chat([{"role": "user", "content": "hi"}], task="t")
+
+
+def test_retrieval_eval_bm25_reproduces_the_committed_report(tmp_path):
+    """The measurement must agree with the run report: HR retrieval hit 93% (13/14), only amb-17 missed."""
+    from forgeai.stages.retrieval_eval import evaluate_retrieval
+
+    res = evaluate_retrieval(ROOT / "runs/hr_policy", Settings(backend="fake", cache_dir=str(tmp_path / "c")),
+                             tmp_path / "out")
+    bm25 = res["variants"][0]
+    assert bm25["variant"] == "BM25" and bm25["n"] == 14 and bm25["hits_at_k"] == 13
+    assert "amb-17" not in bm25["hit_ids"]
+    assert (tmp_path / "out/RETRIEVAL_EVAL.md").exists()
+
+
+def test_retrieval_eval_compares_all_four_methods_on_the_same_questions(tmp_path, monkeypatch):
+    from forgeai.stages.retrieval_eval import evaluate_retrieval
+
+    monkeypatch.setattr(LLM, "embed", lambda self, texts, model: [_bag_vector(t) for t in texts])
+    rerank.register_scorer("fake-rr-eval", lambda q, texts: [len(set(tokens(q)) & set(tokens(t))) for t in texts])
+    s = Settings(backend="ollama", embed_model="stub-embed", rerank_model="fake-rr-eval",
+                 cache_dir=str(tmp_path / "c"))
+    res = evaluate_retrieval(ROOT / "runs/hr_policy", s, tmp_path / "out")
+    names = [v["variant"] for v in res["variants"]]
+    assert names == ["BM25", "Hybrid (BM25 + stub-embed)", "BM25 + reranker", "Hybrid + reranker"]
+    assert all("error" not in v and v["n"] == 14 for v in res["variants"])
+    md = (tmp_path / "out/RETRIEVAL_EVAL.md").read_text()
+    assert "Changes compared with BM25" in md and "Hybrid + reranker" in md
+
+
+def test_retrieval_eval_reports_missing_embeddings_instead_of_faking_a_result(tmp_path, monkeypatch):
+    from forgeai.stages.retrieval_eval import evaluate_retrieval
+
+    def down(self, texts, model):
+        raise RuntimeError("ollama not running")
+
+    monkeypatch.setattr(LLM, "embed", down)
+    res = evaluate_retrieval(ROOT / "runs/hr_policy", Settings(backend="ollama", embed_model="bge-m3",
+                                                               cache_dir=str(tmp_path / "c")), tmp_path / "out")
+    hybrid = res["variants"][1]
+    assert "error" in hybrid and "embeddings unavailable" in hybrid["error"]

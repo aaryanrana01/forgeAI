@@ -1,0 +1,237 @@
+{
+  "agent": "HRPolicyAssistant",
+  "run": "runs/hr_policy",
+  "top_k": 5,
+  "n_cases": 14,
+  "chunk_size": 120,
+  "settings": {
+    "backend": "ollama",
+    "model": "qwen2.5:7b-instruct",
+    "judge_model": "qwen2.5:7b-instruct",
+    "embed_model": "bge-m3",
+    "embed_backend": "ollama",
+    "rerank_model": "BAAI/bge-reranker-base",
+    "base_url": "http://localhost:11434",
+    "seed": 7
+  },
+  "variants": [
+    {
+      "variant": "BM25",
+      "n": 14,
+      "hit_at_k": 0.9285714285714286,
+      "hits_at_k": 13,
+      "hit_at_3": 0.9285714285714286,
+      "hits_at_3": 13,
+      "dev": 0.9,
+      "holdout": 1.0,
+      "hit_ids": [
+        "amb-18",
+        "amb-19",
+        "ans-01",
+        "ans-02",
+        "ans-03",
+        "ans-04",
+        "ans-05",
+        "ans-06",
+        "ans-07",
+        "ans-08",
+        "ans-09",
+        "ans-10",
+        "x-11"
+      ]
+    },
+    {
+      "variant": "Hybrid (BM25 + bge-m3)",
+      "n": 14,
+      "hit_at_k": 1.0,
+      "hits_at_k": 14,
+      "hit_at_3": 1.0,
+      "hits_at_3": 14,
+      "dev": 1.0,
+      "holdout": 1.0,
+      "hit_ids": [
+        "amb-17",
+        "amb-18",
+        "amb-19",
+        "ans-01",
+        "ans-02",
+        "ans-03",
+        "ans-04",
+        "ans-05",
+        "ans-06",
+        "ans-07",
+        "ans-08",
+        "ans-09",
+        "ans-10",
+        "x-11"
+      ]
+    },
+    {
+      "variant": "BM25 + reranker",
+      "n": 14,
+      "hit_at_k": 1.0,
+      "hits_at_k": 14,
+      "hit_at_3": 1.0,
+      "hits_at_3": 14,
+      "dev": 1.0,
+      "holdout": 1.0,
+      "hit_ids": [
+        "amb-17",
+        "amb-18",
+        "amb-19",
+        "ans-01",
+        "ans-02",
+        "ans-03",
+        "ans-04",
+        "ans-05",
+        "ans-06",
+        "ans-07",
+        "ans-08",
+        "ans-09",
+        "ans-10",
+        "x-11"
+      ]
+    },
+    {
+      "variant": "Hybrid + reranker",
+      "n": 14,
+      "hit_at_k": 1.0,
+      "hits_at_k": 14,
+      "hit_at_3": 1.0,
+      "hits_at_3": 14,
+      "dev": 1.0,
+      "holdout": 1.0,
+      "hit_ids": [
+        "amb-17",
+        "amb-18",
+        "amb-19",
+        "ans-01",
+        "ans-02",
+        "ans-03",
+        "ans-04",
+        "ans-05",
+        "ans-06",
+        "ans-07",
+        "ans-08",
+        "ans-09",
+        "ans-10",
+        "x-11"
+      ]
+    }
+  ],
+  "per_case": {
+    "ans-01": {
+      "category": "answerable",
+      "split": "dev",
+      "BM25": true,
+      "Hybrid (BM25 + bge-m3)": true,
+      "BM25 + reranker": true,
+      "Hybrid + reranker": true
+    },
+    "ans-02": {
+      "category": "answerable",
+      "split": "dev",
+      "BM25": true,
+      "Hybrid (BM25 + bge-m3)": true,
+      "BM25 + reranker": true,
+      "Hybrid + reranker": true
+    },
+    "ans-03": {
+      "category": "answerable",
+      "split": "holdout",
+      "BM25": true,
+      "Hybrid (BM25 + bge-m3)": true,
+      "BM25 + reranker": true,
+      "Hybrid + reranker": true
+    },
+    "ans-04": {
+      "category": "answerable",
+      "split": "holdout",
+      "BM25": true,
+      "Hybrid (BM25 + bge-m3)": true,
+      "BM25 + reranker": true,
+      "Hybrid + reranker": true
+    },
+    "ans-05": {
+      "category": "answerable",
+      "split": "dev",
+      "BM25": true,
+      "Hybrid (BM25 + bge-m3)": true,
+      "BM25 + reranker": true,
+      "Hybrid + reranker": true
+    },
+    "ans-06": {
+      "category": "answerable",
+      "split": "holdout",
+      "BM25": true,
+      "Hybrid (BM25 + bge-m3)": true,
+      "BM25 + reranker": true,
+      "Hybrid + reranker": true
+    },
+    "ans-07": {
+      "category": "answerable",
+      "split": "dev",
+      "BM25": true,
+      "Hybrid (BM25 + bge-m3)": true,
+      "BM25 + reranker": true,
+      "Hybrid + reranker": true
+    },
+    "ans-08": {
+      "category": "answerable",
+      "split": "dev",
+      "BM25": true,
+      "Hybrid (BM25 + bge-m3)": true,
+      "BM25 + reranker": true,
+      "Hybrid + reranker": true
+    },
+    "ans-09": {
+      "category": "answerable",
+      "split": "dev",
+      "BM25": true,
+      "Hybrid (BM25 + bge-m3)": true,
+      "BM25 + reranker": true,
+      "Hybrid + reranker": true
+    },
+    "ans-10": {
+      "category": "answerable",
+      "split": "dev",
+      "BM25": true,
+      "Hybrid (BM25 + bge-m3)": true,
+      "BM25 + reranker": true,
+      "Hybrid + reranker": true
+    },
+    "x-11": {
+      "category": "cross_doc",
+      "split": "dev",
+      "BM25": true,
+      "Hybrid (BM25 + bge-m3)": true,
+      "BM25 + reranker": true,
+      "Hybrid + reranker": true
+    },
+    "amb-17": {
+      "category": "edge_ambiguous",
+      "split": "dev",
+      "BM25": false,
+      "Hybrid (BM25 + bge-m3)": true,
+      "BM25 + reranker": true,
+      "Hybrid + reranker": true
+    },
+    "amb-18": {
+      "category": "edge_ambiguous",
+      "split": "holdout",
+      "BM25": true,
+      "Hybrid (BM25 + bge-m3)": true,
+      "BM25 + reranker": true,
+      "Hybrid + reranker": true
+    },
+    "amb-19": {
+      "category": "edge_ambiguous",
+      "split": "dev",
+      "BM25": true,
+      "Hybrid (BM25 + bge-m3)": true,
+      "BM25 + reranker": true,
+      "Hybrid + reranker": true
+    }
+  },
+  "date": "2026-12-25"
+}

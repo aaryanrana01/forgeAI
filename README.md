@@ -172,7 +172,7 @@ forgeai/
   retrieval/             paragraph-aware chunking with section headings; BM25, optional hybrid (BM25 + embeddings,
                          Reciprocal Rank Fusion), optional cross-encoder reranker, query expansion
   tools/registry.py      csv_lookup, calculator (safe AST), current_date, weather (open-meteo, keyless)
-  stages/                intake, groundability, generator, evalgen, judge, critic, optimizer, report
+  stages/                intake, groundability, generator, evalgen, judge, critic, optimizer, report, retrieval_eval
   runtime/               generic agent runtime + CLI chat runner
   prompts/               ALL factory prompts (including the eval-generation prompts)
   testing/fake_llm.py    scripted stand-in model for tests (never used for committed demo runs)
@@ -228,6 +228,14 @@ export FORGE_RERANK_MODEL=BAAI/bge-reranker-base
 python -m forgeai doctor                   # checks the endpoint, both model names, the embedding model and the reranker
 ```
 
-The same options exist as flags (`--embed-model`, `--rerank-model`) and in the UI sidebar. Free tiers have
+The same options exist as flags (`--embed-model`, `--rerank-model`) and in the UI sidebar.
+
+**Measure before you switch.** `retrieval-eval` scores BM25, hybrid, BM25 + reranker and hybrid + reranker on a
+finished run's frozen exam, with the report's retrieval-hit rule and no answering model, so it is fast and free:
+
+```bash
+python -m forgeai --embed-model bge-m3 --rerank-model BAAI/bge-reranker-base retrieval-eval --run runs/hr_policy
+# -> runs/hr_policy/retrieval_eval/RETRIEVAL_EVAL.md (hit rate per method, per question, fixed/broke vs BM25)
+``` Free tiers have
 rate limits: the client waits on short per-minute limits, and stops with a clear message on a daily limit.
 Every finished model call is cached, so running the same command again later resumes quickly.

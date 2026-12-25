@@ -162,6 +162,23 @@ def cmd_compare(args) -> int:
     return 0
 
 
+def cmd_retrieval_eval(args) -> int:
+    """BM25 vs hybrid vs reranker on a finished run's exam - no answering model needed."""
+    from .stages.retrieval_eval import evaluate_retrieval
+    run = Path(args.run)
+    if not (run / "04_evals/eval_set.json").exists() or not (run / "agent_definition.json").exists():
+        print(f"retrieval-eval skipped: {run} has no finished factory run (no eval set / agent definition).")
+        return 1
+    s = _settings(args)
+    if not s.embed_model and not s.rerank_model:
+        print("note: no embedding model or reranker set, so only BM25 is measured. "
+              "Add --embed-model bge-m3 and/or --rerank-model BAAI/bge-reranker-base to compare.")
+    res = evaluate_retrieval(run, s, args.out)
+    print((Path(res["out_dir"]) / "RETRIEVAL_EVAL.md").read_text())
+    print(f"saved: {res['out_dir']}/RETRIEVAL_EVAL.md")
+    return 0
+
+
 def cmd_doctor(args) -> int:
     s = _settings(args)
     ok, msg = ping(s)
@@ -226,6 +243,12 @@ def main(argv=None) -> int:
     cp.add_argument("--definition", required=True)
     cp.add_argument("--out")
     cp.set_defaults(fn=cmd_compare)
+
+    re_ = sub.add_parser("retrieval-eval", help="BM25 vs hybrid vs reranker on a finished run's exam "
+                                                "(no answering model needed)")
+    re_.add_argument("--run", required=True)
+    re_.add_argument("--out")
+    re_.set_defaults(fn=cmd_retrieval_eval)
 
     sub.add_parser("doctor", help="check the model backend").set_defaults(fn=cmd_doctor)
     sub.add_parser("ui", help="launch the Streamlit UI").set_defaults(fn=cmd_ui)
