@@ -282,3 +282,21 @@ def test_wrapped_requester_notes_are_read_as_whole_bullets():
     hr_text = (ROOT / "demos/hr_policy/requester_notes.md").read_text()
     hr = note_lines(hr_text)
     assert len(hr) == sum(1 for ln in hr_text.splitlines() if ln.strip().startswith("-"))
+
+
+def test_daily_limit_message_shows_which_limit_and_request_size():
+    from forgeai.llm import _limit_detail
+
+    class FakeResponse:
+        def json(self):
+            return {"error": {"message": (
+                "Rate limit reached for model `qwen/qwen3.8-27b` in organization `org_x` service tier `on_demand` "
+                "on tokens per day (TPD): Limit 200000, Used 198500, Requested 6200. Please try again in 14m3s.")}}
+
+    assert _limit_detail(FakeResponse()) == " [tokens per day (TPD): Limit 200000, Used 198500, Requested 6200]"
+
+    class NotJson:
+        def json(self):
+            raise ValueError("no body")
+
+    assert _limit_detail(NotJson()) == ""

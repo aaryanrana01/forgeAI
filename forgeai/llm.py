@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import time
 from pathlib import Path
 from typing import Any, Callable, TypeVar
@@ -32,6 +33,17 @@ class LLMError(RuntimeError):
 
 class BudgetExceeded(RuntimeError):
     pass
+
+
+def _limit_detail(r) -> str:
+    """Pull 'tokens per day (TPD): Limit 200000, Used 199000, Requested 3000' out of a provider's
+    429 message, so the user can see which limit was hit and how big the blocked request was."""
+    try:
+        msg = (r.json().get("error") or {}).get("message", "")
+    except Exception:
+        return ""
+    m = re.search(r"((?:tokens|requests) per (?:day|minute|hour) \(\w+\)):\s*(Limit\s*\d+,\s*Used\s*\d+,\s*Requested\s*\d+)", msg)
+    return f" [{m.group(1)}: {m.group(2)}]" if m else ""
 
 
 class DailyLimitReached(BudgetExceeded):
@@ -264,7 +276,8 @@ class LLM:
                     wait = float(r.headers.get("retry-after", 5 * (attempt + 1)))
                     if wait > 120:  # a daily cap, not a per-minute one: waiting inside the run is pointless
                         raise DailyLimitReached(
-                            f"rate limit reached for {self.model} (retry after {wait / 60:.0f} min). Run the same "
+                            f"rate limit reached for {self.model} (retry after {wait / 60:.0f} min)"
+                            f"{_limit_detail(r)}. Run the same "
                             "command again later: every finished model call is cached, so it resumes quickly.")
                     last_err = f"429 rate limited (waited {wait:.0f}s)"
                     time.sleep(wait)
