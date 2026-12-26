@@ -221,6 +221,8 @@ class EvalGenerator:
                 expected_sources=[c.doc_id], key_facts=facts, evidence=[ev], reference_answer=qa.answer,
                 generation={"prompt": "evalgen_answerable", "seed_chunk": c.chunk_id, "source_passage": c.text}))
             made += 1
+            if made % 10 == 0 and made < n:
+                self.ctx.log(f"    … {made}/{n} kept, {len(self.dropped)} rejected so far")
 
     # -------------------------------------------------------------- cross doc
     def gen_cross(self, n: int) -> None:
@@ -439,20 +441,39 @@ class EvalGenerator:
             ids[child].split = ids[par].split
 
     # -------------------------------------------------------------------- run
+    PHASE_LABELS = {"answerable": "single-document questions", "cross_doc": "two-document questions",
+                    "out_of_scope": "must-refuse questions", "tool": "table and tool questions",
+                    "edge_ambiguous": "messy or typo rewordings", "edge_injection": "prompt-injection tricks"}
+
+    def _phase(self, category: str, target: int, fn) -> None:
+        """Run one generation phase with a start and an end line, so a long run (or one stopped by a
+        rate limit) shows how far it got. Logging only: prompts, cache keys and kept cases are unchanged."""
+        if target <= 0:
+            fn(target)
+            return
+        label = self.PHASE_LABELS.get(category, category)
+        self.ctx.log(f"  writing {label}: target {target}")
+        fn(target)
+        kept = sum(1 for c in self.cases if c.category == category)
+        self.ctx.log(f"  ✓ {label}: {kept}/{target} kept  "
+                     f"(exam so far: {len(self.cases)} questions, {len(self.dropped)} rejected by checks)")
+
     def run(self) -> EvalSet:
         seeds = self._seed_chunks()
         self.ctx.log(f"  {len(seeds)} candidate passages across {len({c.doc_id for c in seeds})} documents")
-        self.gen_answerable(self.plan["answerable"], seeds)
-        self.gen_cross(self.plan["cross_doc"])
-        self.gen_out_of_scope(self.plan["out_of_scope"])
-        self.gen_table(self.plan["tool"])
-        self.gen_paraphrases(self.plan["edge_ambiguous"])
-        self.gen_injections(self.plan["edge_injection"])
+        self._phase("answerable", self.plan["answerable"], lambda n: self.gen_answerable(n, seeds))
+        self._phase("cross_doc", self.plan["cross_doc"], self.gen_cross)
+        self._phase("out_of_scope", self.plan["out_of_scope"], self.gen_out_of_scope)
+        self._phase("tool", self.plan["tool"], self.gen_table)
+        self._phase("edge_ambiguous", self.plan["edge_ambiguous"], self.gen_paraphrases)
+        self._phase("edge_injection", self.plan["edge_injection"], self.gen_injections)
         rounds = 0
         while len(self.cases) < self.min_cases and rounds < 3:   # top up after verification losses
             if not seeds:  # every passage used once: go round again for a second, different question
                 seeds = self._seed_chunks()
-            self.gen_answerable(self.min_cases - len(self.cases), seeds)
+            need = self.min_cases - len(self.cases)
+            self.ctx.log(f"  topping up: {need} more single-document questions to reach {self.min_cases}")
+            self.gen_answerable(need, seeds)
             rounds += 1
         self.assign_splits()
         counts: dict[str, int] = {}

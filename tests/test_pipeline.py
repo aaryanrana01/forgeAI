@@ -238,3 +238,24 @@ def test_many_model_failures_in_a_row_stop_the_exam(tmp_path, monkeypatch):
     _patch_chat(monkeypatch, "evalgen_answerable", lambda: LLMError("backend down"))
     res = _maritime_like_exam(tmp_path)
     assert res["halted"] and "times in a row" in res["reason"]
+
+
+def test_exam_generator_prints_progress_without_changing_the_exam(tmp_path):
+    """Progress lines are logging only: the same run with and without a log listener keeps the same questions."""
+    from forgeai.pipeline import build_exam
+    from forgeai.schemas import EvalSet
+
+    notes = (ROOT / "demos/hr_policy/requester_notes.md").read_text()
+    lines: list[str] = []
+    build_exam(ROOT / "demos/hr_policy/brief.md", ROOT / "demos/hr_policy/docs", tmp_path / "a", settings=_settings(),
+               intake_mode="notes", requester_notes=notes, n_questions=40, log_fn=lines.append)
+    build_exam(ROOT / "demos/hr_policy/brief.md", ROOT / "demos/hr_policy/docs", tmp_path / "b", settings=_settings(),
+               intake_mode="notes", requester_notes=notes, n_questions=40)
+    text = "\n".join(lines)
+    assert "writing single-document questions: target" in text
+    assert "✓ single-document questions:" in text and "rejected by checks)" in text
+    assert "writing must-refuse questions" in text
+    assert "table and tool questions" not in text, "phases with a target of 0 stay quiet"
+    a = EvalSet.model_validate_json((tmp_path / "a/04_evals/eval_set.json").read_text())
+    b = EvalSet.model_validate_json((tmp_path / "b/04_evals/eval_set.json").read_text())
+    assert [c.question for c in a.cases] == [c.question for c in b.cases]
